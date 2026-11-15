@@ -51,7 +51,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import com.excavplayer.ui.components.backdrop.backdrops.LayerBackdrop
 import com.excavplayer.ui.components.backdrop.backdrops.layerBackdrop
@@ -206,7 +205,6 @@ fun ExcavApp(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .hazeSource(state = hazeState)
                             .then(if (useGlass) Modifier.layerBackdrop(appBackdrop!!) else Modifier)
                     ) {
                     if (library.loading) {

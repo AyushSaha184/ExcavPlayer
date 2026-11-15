@@ -118,9 +118,12 @@ fun FoldersScreen(
         selectedFolder?.path?.let { FolderTreeManager.normalizePath(it) } ?: FolderTreeManager.INTERNAL_STORAGE_ROOT
     }
 
-    val isScrolled by remember {
+    // Blur follows whichever list is on screen: the folder tree at the root,
+    // or the folder's contents once a folder is opened.
+    val isScrolled by remember(selectedFolder) {
         derivedStateOf {
-            gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 10
+            val state = if (selectedFolder != null) folderContentGridState else gridState
+            state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 10
         }
     }
 

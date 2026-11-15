@@ -83,6 +83,7 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(scrollState)
+                .hazeSource(state = hazeState)
                 .padding(horizontal = 16.dp)
                 .padding(top = statusBarTop + 64.dp, bottom = 90.dp)
         ) {
