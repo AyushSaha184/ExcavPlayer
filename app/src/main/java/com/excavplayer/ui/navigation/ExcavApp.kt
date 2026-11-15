@@ -141,6 +141,16 @@ fun ExcavApp(
     val folderContentGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
     val settingsScrollState = androidx.compose.foundation.rememberScrollState()
 
+    // HomeScreen's group detail page keeps its own list state, so it reports
+    // whether that page is scrolled down for the dock collapse animation.
+    var homeGroupScrolled by remember { mutableStateOf(false) }
+
+    // Dismiss the reported state when leaving Home so a stale "scrolled" value
+    // from the group page cannot collapse the dock on another tab.
+    LaunchedEffect(tab) {
+        homeGroupScrolled = false
+    }
+
     Scaffold(
         containerColor = ExcavPalette.Ink,
         contentWindowInsets = WindowInsets(0, 0, 0, 0)
@@ -246,6 +256,7 @@ fun ExcavApp(
                                     onDeleteVideo = vm::deleteVideo,
                                     onDeleteVideos = { vm.deleteVideos(it) },
                                     onRemoveFromContinueWatching = { vm.dismissFromContinueWatching(it.id) },
+                                    onGroupScrollChanged = { homeGroupScrolled = it },
                                     gridState = homeGridState,
                                     onSearch = { searchOpen = true },
                                     onRefresh = { vm.refreshLibrary() }
@@ -311,7 +322,7 @@ fun ExcavApp(
                     val isScrolledDown by remember {
                         derivedStateOf {
                             when (tab) {
-                                MainTab.HOME -> homeGridState.firstVisibleItemIndex > 0 || homeGridState.firstVisibleItemScrollOffset > 30
+                                MainTab.HOME -> homeGridState.firstVisibleItemIndex > 0 || homeGridState.firstVisibleItemScrollOffset > 30 || homeGroupScrolled
                                 MainTab.FOLDERS -> {
                                     if (library.selectedFolder != null) {
                                         folderContentGridState.firstVisibleItemIndex > 0 || folderContentGridState.firstVisibleItemScrollOffset > 30

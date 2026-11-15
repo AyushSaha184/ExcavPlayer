@@ -86,6 +86,7 @@ fun HomeScreen(
     onDeleteVideo: (Video) -> Unit,
     onDeleteVideos: (List<Video>) -> Unit = {},
     onRemoveFromContinueWatching: (Video) -> Unit = {},
+    onGroupScrollChanged: (Boolean) -> Unit = {},
     gridState: LazyGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState(),
     onSearch: () -> Unit = {},
     onRefresh: (() -> Unit)? = null
@@ -153,6 +154,12 @@ fun HomeScreen(
         }
     }
 
+    // The floating dock in ExcavApp cannot observe the group detail list, so
+    // report its scroll state and clear it again once the detail page closes.
+    LaunchedEffect(selectedGroup) {
+        if (selectedGroup == null) onGroupScrollChanged(false)
+    }
+
     AnimatedContent(
         targetState = selectedGroup,
         transitionSpec = {
@@ -179,6 +186,11 @@ fun HomeScreen(
                 derivedStateOf {
                     groupListState.firstVisibleItemIndex > 0 || groupListState.firstVisibleItemScrollOffset > 10
                 }
+            }
+
+            // Feed the group page scroll position to the dock's collapse logic.
+            LaunchedEffect(isGroupScrolled) {
+                onGroupScrollChanged(isGroupScrolled)
             }
 
             val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
