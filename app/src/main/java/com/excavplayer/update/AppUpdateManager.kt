@@ -9,10 +9,13 @@ import com.excavplayer.BuildConfig
 import com.excavplayer.core.coroutine.DispatcherProvider
 import com.excavplayer.core.logging.AppLogger
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -79,6 +82,13 @@ class AppUpdateManager @Inject constructor(
 
     private var lastCheckTimestamp = 0L
     private var cachedRelease: GitHubRelease? = null
+
+    @Volatile
+    private var activeConnection: HttpURLConnection? = null
+    @Volatile
+    private var activeApkFile: File? = null
+    @Volatile
+    private var isDownloadCancelled = false
 
     suspend fun checkForUpdates(isManualCheck: Boolean = false): UpdateState = withContext(dispatchers.io) {
         val now = System.currentTimeMillis()
@@ -156,19 +166,22 @@ class AppUpdateManager @Inject constructor(
     }
 
     suspend fun downloadAndInstallUpdate(asset: GitHubAsset, onProgress: ((Float, Long, Long) -> Unit)? = null) = withContext(dispatchers.io) {
+        val downloadDir = File(context.cacheDir, "updates").apply { mkdirs() }
+        val apkFile = File(downloadDir, "ExcavPlayer_${asset.name}")
+        activeApkFile = apkFile
+        isDownloadCancelled = false
+
         try {
             logger.i(TAG, "Starting download of APK: ${asset.browserDownloadUrl}")
             _updateState.value = UpdateState.Downloading(0L, asset.size, 0f)
 
-            val downloadDir = File(context.cacheDir, "updates").apply { mkdirs() }
-            val apkFile = File(downloadDir, "ExcavPlayer_${asset.name}")
             if (apkFile.exists()) apkFile.delete()
 
             var currentUrl = asset.browserDownloadUrl
             var connection: HttpURLConnection? = null
             var redirectCount = 0
 
-            while (redirectCount < 5) {
+            while (redirectCount < 5 && !isDownloadCancelled && coroutineContext.isActive) {
                 val url = URL(currentUrl)
                 val conn = (url.openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = true
@@ -176,6 +189,7 @@ class AppUpdateManager @Inject constructor(
                     connectTimeout = 15_000
                     readTimeout = 30_000
                 }
+                activeConnection = conn
                 val code = conn.responseCode
                 if (code in listOf(HttpURLConnection.HTTP_MOVED_PERM, HttpURLConnection.HTTP_MOVED_TEMP, 307, 308)) {
                     val location = conn.getHeaderField("Location")
@@ -183,6 +197,7 @@ class AppUpdateManager @Inject constructor(
                         currentUrl = location
                         redirectCount++
                         conn.disconnect()
+                        activeConnection = null
                         continue
                     }
                 }
@@ -190,18 +205,28 @@ class AppUpdateManager @Inject constructor(
                 break
             }
 
+            if (isDownloadCancelled || !coroutineContext.isActive) {
+                logger.i(TAG, "Download cancelled before streaming started")
+                try { connection?.disconnect() } catch (_: Exception) {}
+                try { if (apkFile.exists()) apkFile.delete() } catch (_: Exception) {}
+                _updateState.value = UpdateState.Idle
+                return@withContext
+            }
+
             val finalConnection = connection ?: throw IllegalStateException("Could not establish connection")
+            activeConnection = finalConnection
             val totalLength = if (finalConnection.contentLengthLong > 0) finalConnection.contentLengthLong else asset.size
 
             finalConnection.inputStream.use { input ->
                 FileOutputStream(apkFile).use { output ->
                     val buffer = ByteArray(8 * 1024)
-                    var bytesRead: Int
+                    var bytesRead = 0
                     var totalDownloaded = 0L
 
-                    while (input.read(buffer).also { bytesRead = it } != -1) {
+                    while (!isDownloadCancelled && coroutineContext.isActive && input.read(buffer).also { bytesRead = it } != -1) {
                         output.write(buffer, 0, bytesRead)
                         totalDownloaded += bytesRead
+                        if (isDownloadCancelled || !coroutineContext.isActive) break
                         val progress = if (totalLength > 0) totalDownloaded.toFloat() / totalLength.toFloat() else 0f
                         _updateState.value = UpdateState.Downloading(totalDownloaded, totalLength, progress)
                         onProgress?.invoke(progress, totalDownloaded, totalLength)
@@ -210,13 +235,30 @@ class AppUpdateManager @Inject constructor(
                 }
             }
 
+            if (isDownloadCancelled || !coroutineContext.isActive) {
+                logger.i(TAG, "Download cancelled during stream; cleaned up partial APK")
+                try { if (apkFile.exists()) apkFile.delete() } catch (_: Exception) {}
+                _updateState.value = UpdateState.Idle
+                return@withContext
+            }
+
             logger.i(TAG, "APK download completed: ${apkFile.absolutePath} (${apkFile.length()} bytes)")
             // Dismiss dialog immediately so no redundant "Install Now" box appears
             _updateState.value = UpdateState.Idle
             installApk(apkFile)
         } catch (e: Exception) {
-            logger.e(TAG, "Failed to download update APK", e)
-            _updateState.value = UpdateState.Error("Failed to download update: ${e.localizedMessage ?: "Unknown error"}")
+            if (isDownloadCancelled || e is CancellationException) {
+                logger.i(TAG, "Update download cancelled by user")
+                try { if (apkFile.exists()) apkFile.delete() } catch (_: Exception) {}
+                _updateState.value = UpdateState.Idle
+            } else {
+                logger.e(TAG, "Failed to download update APK", e)
+                _updateState.value = UpdateState.Error("Failed to download update: ${e.localizedMessage ?: "Unknown error"}")
+            }
+        } finally {
+            try { activeConnection?.disconnect() } catch (_: Exception) {}
+            activeConnection = null
+            activeApkFile = null
         }
     }
 
@@ -241,8 +283,25 @@ class AppUpdateManager @Inject constructor(
         }
     }
 
-    fun dismissUpdate() {
+    fun cancelDownload() {
+        isDownloadCancelled = true
+        try {
+            activeConnection?.disconnect()
+        } catch (e: Exception) {
+            logger.e(TAG, "Error disconnecting update connection", e)
+        }
+        activeConnection = null
+        try {
+            activeApkFile?.let { if (it.exists()) it.delete() }
+        } catch (e: Exception) {
+            logger.e(TAG, "Error deleting partial APK file", e)
+        }
+        activeApkFile = null
         _updateState.value = UpdateState.Idle
+    }
+
+    fun dismissUpdate() {
+        cancelDownload()
     }
 
     private fun isNewerVersion(remote: String, current: String): Boolean {

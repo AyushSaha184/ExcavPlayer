@@ -17,6 +17,7 @@ import com.excavplayer.player.core.PlayerController
 import com.excavplayer.player.queue.PlaybackQueue
 import com.excavplayer.domain.repository.SettingsRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -579,13 +580,18 @@ class ExcavViewModel @Inject constructor(
         }
     }
 
+    private var updateDownloadJob: Job? = null
+
     fun downloadAndInstallUpdate(asset: GitHubAsset) {
-        viewModelScope.launch {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
             updateManager.downloadAndInstallUpdate(asset)
         }
     }
 
     fun dismissUpdate() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
         updateManager.dismissUpdate()
     }
 
