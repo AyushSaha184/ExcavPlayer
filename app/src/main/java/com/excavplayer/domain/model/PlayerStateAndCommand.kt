@@ -3,7 +3,13 @@ package com.excavplayer.domain.model
 data class PlaybackPosition(
     val currentPositionMs: Long = 0L,
     val durationMs: Long = 0L,
-    val bufferedPositionMs: Long = 0L
+    val bufferedPositionMs: Long = 0L,
+    /**
+     * The video these numbers belong to. The ticker is shared across videos, so
+     * until it ticks again it still holds the previous video's position; the UI
+     * uses this id to tell a live position from a stale one.
+     */
+    val videoId: String? = null
 )
 
 data class EqualizerState(

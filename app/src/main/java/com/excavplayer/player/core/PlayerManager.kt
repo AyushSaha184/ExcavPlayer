@@ -297,7 +297,8 @@ class PlayerManager @Inject constructor(
                         _playbackPosition.value = PlaybackPosition(
                             currentPositionMs = pos,
                             durationMs = dur,
-                            bufferedPositionMs = buffered
+                            bufferedPositionMs = buffered,
+                            videoId = _state.value.currentVideo?.id
                         )
                     }
                 }
@@ -419,6 +420,10 @@ class PlayerManager @Inject constructor(
                     )
                 )
             }
+            // The position flow is shared between videos; clear it the moment the
+            // new video becomes current so no consumer reads the previous video's
+            // end-of-file numbers in the gap before the ticker fires again.
+            _playbackPosition.value = PlaybackPosition(videoId = video.id)
 
             val currentVol = _state.value.playback.volume.coerceIn(0f, 2.0f)
             if (currentVol <= 1.0f) {
@@ -1141,6 +1146,10 @@ class PlayerManager @Inject constructor(
      * point so UI callbacks don't need a coroutine or a command envelope.
      */
     override fun playNow(video: Video, startPositionMs: Long?) {
+        // Claim the position flow for the new video on the caller's thread, before
+        // the async start gets anywhere near loading it. Otherwise the UI can read
+        // the previous video's end-of-file numbers and flash the up-next pill.
+        _playbackPosition.value = PlaybackPosition(videoId = video.id)
         playerScope.launch {
             try {
                 play(video, startPositionMs)

@@ -2535,16 +2535,25 @@ fun FloatingNextEpisodePill(
     if (!hasNextInQueue) return
 
     val posState by playbackPositionFlow.collectAsStateWithLifecycle()
+    // The position flow outlives any single video: when the player is reopened
+    // on the next video its last value still belongs to the previous one, which
+    // is usually sitting at its end. Compare against the queue's current item —
+    // that flips the instant the user picks a video, before the new media has
+    // even loaded — so the pill never flashes up during a fresh open.
+    val currentQueueVideoId = queue.currentItem?.id
+    val isCurrentVideoPosition = currentQueueVideoId != null && posState.videoId == currentQueueVideoId
     val curPos = posState.currentPositionMs
     val duration = posState.durationMs
     val remainingMs = duration - curPos
     val isNearEnd = duration > 20_000 && remainingMs in 0L..45_000L
-    val isAtEnd = playbackStatus == PlaybackStatus.ENDED
+    // ENDED can likewise lag behind a newly started video; require the position
+    // to actually sit at the end of this video's media before trusting it.
+    val isAtEnd = playbackStatus == PlaybackStatus.ENDED && duration > 20_000 && remainingMs <= 2_000L
     val activeChapter = remember(chapters, curPos) {
         chapters.find { curPos >= it.startTimeMs && curPos < it.endTimeMs }
     }
     val isOutro = activeChapter?.type == ChapterType.OUTRO
-    val isVisible = isNearEnd || isAtEnd || isOutro
+    val isVisible = isCurrentVideoPosition && (isNearEnd || isAtEnd || isOutro)
 
     val normalPad = when {
         isVeryCompact -> 82.dp

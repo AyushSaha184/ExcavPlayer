@@ -141,6 +141,18 @@ fun HomeScreen(
         }
     }
 
+    // A group only exists while it still has two or more videos. Deleting down
+    // to a single video (or none) removes it from the derived groups, so the
+    // open detail page would be left showing a group that no longer exists.
+    // Return to the Home list the group was opened from instead.
+    LaunchedEffect(groups, selectedGroup) {
+        val open = selectedGroup ?: return@LaunchedEffect
+        if (groups.none { it.id == open.id }) {
+            selectedGroup = null
+            selectedVideoIds = emptySet()
+        }
+    }
+
     AnimatedContent(
         targetState = selectedGroup,
         transitionSpec = {

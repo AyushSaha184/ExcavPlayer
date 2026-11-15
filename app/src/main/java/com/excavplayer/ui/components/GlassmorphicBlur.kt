@@ -23,8 +23,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -34,13 +37,13 @@ import androidx.compose.ui.unit.dp
 import com.excavplayer.R
 import com.excavplayer.ui.theme.ExcavPalette
 import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.HazePerformanceMode
 import dev.chrisbanes.haze.HazeProgressive
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.blur.HazeBlurStyle
 import dev.chrisbanes.haze.blur.hazeBlur
 import dev.chrisbanes.haze.blur.materials.CupertinoMaterials
-import androidx.compose.animation.core.EaseInCubic
-import androidx.compose.animation.core.EaseIn
+import androidx.compose.animation.core.EaseInOut
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -204,9 +207,92 @@ fun GlassmorphicHeaderActions(
 }
 
 /**
+ * How far down from the top edge the header blur is at full strength.
+ *
+ * BitChord's number, and it is about the status bar: enough that whatever is
+ * scrolling under the clock reads as frosted rather than legible.
+ */
+private val HEADER_BLUR_RADIUS = 24.dp
+
+/**
+ * Where down the strip the blur starts handing back to the page, as a fraction
+ * of its height. By here it is already under half strength.
+ */
+private const val HEADER_FOOT_FADE_START = 0.6f
+
+/** Enough stops that the eased fade does not band across a near-flat colour. */
+private const val HEADER_FOOT_FADE_STOPS = 8
+
+/**
+ * Opacity mask for the blur strip: solid down to [HEADER_FOOT_FADE_START], then
+ * eased out to nothing at its foot so the blur never ends on a visible line.
+ */
+private val HeaderFootFade = Brush.verticalGradient(
+    colorStops = Array(HEADER_FOOT_FADE_STOPS + 1) { i ->
+        val t = i / HEADER_FOOT_FADE_STOPS.toFloat()
+        val at = HEADER_FOOT_FADE_START + (1f - HEADER_FOOT_FADE_START) * t
+        at to Color.Black.copy(alpha = 1f - EaseInOut.transform(t))
+    }
+)
+
+/**
+ * Blur along the very top edge, in the manner of BitChord's `TopFadeBlur`:
+ * whatever scrolls up under the status bar and header is frosted, hardest at
+ * the top and easing out to nothing just below.
+ *
+ * Blur only — no tint, no scrim. The page stays visible through it; only its
+ * edges soften. That is the point: a tint over the blur hides the content
+ * instead of frosting it.
+ *
+ * [pageColor] is what shows where the blur has nothing to sample (past the top
+ * of the screen), so the frosting settles into the page's own colour rather
+ * than black. Sampled at a third of the resolution and scaled back up: a blur is
+ * low-frequency by definition, so the third carries the same picture for a
+ * fraction of the GPU cost.
+ */
+@Composable
+fun TopEdgeBlur(
+    hazeState: HazeState,
+    modifier: Modifier = Modifier,
+    blurAlpha: Float = 1f,
+    pageColor: Color = ExcavPalette.Ink
+) {
+    Box(
+        modifier = modifier
+            // The strip fades out at its foot; that needs an offscreen layer for
+            // the DstIn mask to cut into.
+            .graphicsLayer {
+                this.alpha = blurAlpha
+                compositingStrategy = CompositingStrategy.Offscreen
+            }
+            .drawWithContent {
+                drawContent()
+                drawRect(HeaderFootFade, blendMode = BlendMode.DstIn)
+            }
+            .hazeBlur(
+                input = HazeInput.Sources(hazeState),
+                style = CupertinoMaterials.ultraThin(containerColor = Color.Transparent).then {
+                    blurRadius(HEADER_BLUR_RADIUS)
+                    backgroundColor(pageColor)
+                    noiseFactor(0f)
+                    colorEffects(emptyList())
+                    progressive(
+                        HazeProgressive.verticalGradient(
+                            easing = EaseInOut,
+                            startIntensity = 1f,
+                            endIntensity = 0f
+                        )
+                    )
+                },
+                performanceMode = HazePerformanceMode.Fixed(0.33f)
+            )
+    )
+}
+
+/**
  * Progressive top header container that wraps header content in a seamless
- * linear blur gradient (full blur at the top, smoothly graduating to transparent below).
- * Scrim and progressive blur fade in cleanly when content is scrolled underneath.
+ * linear blur gradient (full blur at the top, smoothly graduating to transparent
+ * below). The blur fades in cleanly when content is scrolled underneath.
  */
 @Composable
 fun ProgressiveHeaderContainer(
@@ -216,6 +302,7 @@ fun ProgressiveHeaderContainer(
     fadeHeight: Dp = 20.dp,
     content: @Composable () -> Unit
 ) {
+    val removeDynamicBlur = LocalRemoveDynamicBlur.current
     val blurAlpha by animateFloatAsState(
         targetValue = if (isScrolled) 1f else 0f,
         animationSpec = tween(220, easing = FastOutSlowInEasing),
@@ -225,37 +312,27 @@ fun ProgressiveHeaderContainer(
     Box(
         modifier = modifier.fillMaxWidth()
     ) {
-        // Progressive Glass Backdrop spanning full header + fade area (only visible when scrolled)
+        // Frosted top edge spanning the header + fade area (only while scrolled)
         if (blurAlpha > 0.001f) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .graphicsLayer { alpha = blurAlpha }
-                    .hazeBlur(
-                        input = HazeInput.Sources(hazeState),
-                        style = CupertinoMaterials.ultraThin(containerColor = Color.Transparent).then {
-                            progressive(
-                                HazeProgressive.verticalGradient(
-                                    startIntensity = 1f,
-                                    endIntensity = 0f,
-                                    easing = EaseInCubic
-                                )
-                            )
-                        }
-                    )
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                ExcavPalette.Ink.copy(alpha = 0.88f),
-                                ExcavPalette.Ink.copy(alpha = 0.50f),
-                                Color.Transparent
-                            )
-                        )
-                    )
-            )
+            if (removeDynamicBlur) {
+                // Dynamic blur is off by preference: settle for a flat bar
+                // instead of a blur that has nothing to sample.
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .graphicsLayer { alpha = blurAlpha }
+                        .background(ExcavPalette.Ink)
+                )
+            } else {
+                TopEdgeBlur(
+                    hazeState = hazeState,
+                    blurAlpha = blurAlpha,
+                    modifier = Modifier.matchParentSize()
+                )
+            }
         }
 
-        // Header content with status bar insets and bottom padding for the gradient fade-out
+        // Header content with status bar insets and bottom padding for the fade-out
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -268,8 +345,8 @@ fun ProgressiveHeaderContainer(
 }
 
 /**
- * Progressive linear blur scrim positioned below headings/headers.
- * Uses Haze progressive vertical gradient with EaseInCubic curve so scrolling content smoothly blurs as it passes underneath.
+ * Progressive top-edge blur for a fixed-height strip below headings/headers.
+ * Same treatment as [ProgressiveHeaderContainer] so the two read as one system.
  */
 @Composable
 fun ProgressiveHeaderBlur(
@@ -279,6 +356,7 @@ fun ProgressiveHeaderBlur(
     hazeState: HazeState = LocalHazeState.current,
     containerColor: Color = Color.Black.copy(alpha = 0.3f)
 ) {
+    val removeDynamicBlur = LocalRemoveDynamicBlur.current
     val blurAlpha by animateFloatAsState(
         targetValue = if (isScrolled) 1f else 0f,
         animationSpec = tween(220, easing = FastOutSlowInEasing),
@@ -286,32 +364,23 @@ fun ProgressiveHeaderBlur(
     )
 
     if (blurAlpha > 0.001f) {
-        Box(
-            modifier = modifier
-                .fillMaxWidth()
-                .height(height)
-                .graphicsLayer { alpha = blurAlpha }
-                .hazeBlur(
-                    input = HazeInput.Sources(hazeState),
-                    style = CupertinoMaterials.ultraThin(containerColor = containerColor).then {
-                        progressive(
-                            HazeProgressive.verticalGradient(
-                                startIntensity = 1f,
-                                endIntensity = 0f,
-                                easing = EaseInCubic
-                            )
-                        )
-                    }
-                )
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            containerColor,
-                            Color.Transparent
-                        )
-                    )
-                )
-        )
+        if (removeDynamicBlur) {
+            Box(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .height(height)
+                    .graphicsLayer { alpha = blurAlpha }
+                    .background(containerColor)
+            )
+        } else {
+            TopEdgeBlur(
+                hazeState = hazeState,
+                blurAlpha = blurAlpha,
+                modifier = modifier
+                    .fillMaxWidth()
+                    .height(height)
+            )
+        }
     }
 }
 
