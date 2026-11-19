@@ -21,7 +21,7 @@ object SfIcons {
     val Folder: ImageVector by lazy { bold(SfSymbols.Monochrome.SFFolder) }
     val Home: ImageVector by lazy { bold(SfSymbols.Monochrome.SFMusicNoteHouse) }
     val Performance: ImageVector by lazy { bold(SfSymbols.Monochrome.SFGaugeWithDotsNeedle67percent) }
-    val Playback: ImageVector by lazy { bold(SfSymbols.Monochrome.SFPlayCircle) }
+    val Playback: ImageVector by lazy { bold(SfSymbols.Monochrome.SFPlay) }
     val Subtitles: ImageVector by lazy { bold(SfSymbols.Monochrome.SFCharacterBubble) }
     val Gestures: ImageVector by lazy { bold(SfSymbols.Monochrome.SFHandTap) }
     val Display: ImageVector by lazy { bold(SfSymbols.Monochrome.SFSunMax) }
@@ -31,7 +31,7 @@ object SfIcons {
     val Speed: ImageVector by lazy { bold(SfSymbols.Monochrome.SFGaugeWithDotsNeedle67percent) }
     val Repeat: ImageVector by lazy { bold(SfSymbols.Monochrome.SFArrowTrianglehead2Clockwise) }
     val Orientation: ImageVector by lazy { bold(SfSymbols.Monochrome.SFArrowUpLeftAndArrowDownRight) }
-    val Info: ImageVector by lazy { bold(SfSymbols.Monochrome.SFInfoCircle) }
+    val Info: ImageVector by lazy { bold(SfSymbols.Monochrome.SFInfo) }
     val Language: ImageVector by lazy { bold(SfSymbols.Monochrome.SFGlobe) }
     val Headphones: ImageVector by lazy { bold(SfSymbols.Monochrome.SFHeadphones) }
     val Search: ImageVector by lazy { bold(SfSymbols.Monochrome.SFEllipsisCircle) }

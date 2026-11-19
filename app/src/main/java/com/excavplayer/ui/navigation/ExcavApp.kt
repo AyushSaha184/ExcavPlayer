@@ -903,9 +903,10 @@ fun BackgroundPlayPill(
             .graphicsLayer {
                 val translation = swipeOffsetX.value
                 translationX = translation
-                // Fade out smoothly as dragged past threshold (100dp)
+                // Fade out smoothly and slowly as swiped
                 val dragDistance = kotlin.math.abs(translation)
-                alpha = (1f - (dragDistance / 280f)).coerceIn(0f, 1f)
+                val fadeProgress = (dragDistance / (size.width * 1.25f)).coerceIn(0f, 1f)
+                alpha = (1f - fadeProgress).coerceIn(0f, 1f)
             }
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(
@@ -914,10 +915,10 @@ fun BackgroundPlayPill(
                         val thresholdPx = 110.dp.toPx()
                         if (kotlin.math.abs(offset) > thresholdPx) {
                             coroutineScope.launch {
-                                val target = if (offset > 0) size.width.toFloat() * 1.5f else -size.width.toFloat() * 1.5f
+                                val target = if (offset > 0) size.width.toFloat() * 1.4f else -size.width.toFloat() * 1.4f
                                 swipeOffsetX.animateTo(
                                     targetValue = target,
-                                    animationSpec = tween(180, easing = FastOutSlowInEasing)
+                                    animationSpec = tween(320, easing = FastOutSlowInEasing)
                                 )
                                 isDismissed = true
                                 vm.player.stop()
@@ -927,7 +928,7 @@ fun BackgroundPlayPill(
                                 swipeOffsetX.animateTo(
                                     targetValue = 0f,
                                     animationSpec = spring(
-                                        dampingRatio = 0.76f,
+                                        dampingRatio = 0.82f,
                                         stiffness = Spring.StiffnessMediumLow
                                     )
                                 )
@@ -939,7 +940,7 @@ fun BackgroundPlayPill(
                             swipeOffsetX.animateTo(
                                 targetValue = 0f,
                                 animationSpec = spring(
-                                    dampingRatio = 0.76f,
+                                    dampingRatio = 0.82f,
                                     stiffness = Spring.StiffnessMediumLow
                                 )
                             )
@@ -959,13 +960,24 @@ fun BackgroundPlayPill(
                 indication = null,
                 onClick = onOpenFullPlayer
             )
-            .padding(horizontal = 14.dp),
+            .padding(start = 10.dp, end = 12.dp),
         contentAlignment = Alignment.Center
     ) {
         Row(
             modifier = Modifier.fillMaxSize(),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // Video Thumbnail
+            Thumbnail(
+                video = currentVideo,
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .border(0.5.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(10.dp))
+            )
+
+            Spacer(Modifier.width(10.dp))
+
             // Video Name and Elapsed Time + Horizontal Waves
             Column(
                 modifier = Modifier.weight(1f),
@@ -987,7 +999,7 @@ fun BackgroundPlayPill(
                 ) {
                     Text(
                         text = "${formatDuration(playbackPos.currentPositionMs)} / ${formatDuration(playbackPos.durationMs)}",
-                        color = ExcavPalette.TextMuted,
+                        color = Color.White,
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium

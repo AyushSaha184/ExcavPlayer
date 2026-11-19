@@ -529,7 +529,7 @@ private fun SettingsDivider() {
     HorizontalDivider(
         color = ExcavPalette.Line.copy(alpha = 0.5f),
         thickness = 0.5.dp,
-        modifier = Modifier.padding(start = 52.dp)
+        modifier = Modifier.padding(start = 57.dp)
     )
 }
 
@@ -556,8 +556,8 @@ private fun SettingsSwitchRow(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = if (enabled) ExcavPalette.Text else ExcavPalette.TextMuted.copy(alpha = 0.4f),
-            modifier = Modifier.size(24.dp)
+            tint = if (enabled) Color.White else ExcavPalette.TextMuted.copy(alpha = 0.4f),
+            modifier = Modifier.size(28.8.dp)
         )
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
@@ -604,8 +604,8 @@ private fun SettingsNavRow(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = ExcavPalette.Text,
-            modifier = Modifier.size(24.dp)
+            tint = Color.White,
+            modifier = Modifier.size(28.8.dp)
         )
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
