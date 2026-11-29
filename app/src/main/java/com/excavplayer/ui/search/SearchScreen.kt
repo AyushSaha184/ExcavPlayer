@@ -1,7 +1,14 @@
 package com.excavplayer.ui.search
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -11,7 +18,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SearchOff
@@ -26,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -43,14 +50,50 @@ fun SearchScreen(
     onBack: () -> Unit,
     onPlay: (Video) -> Unit,
     onRenameVideo: (Video, String) -> Unit = { _, _ -> },
-    onDeleteVideo: (Video) -> Unit = {}
+    onDeleteVideo: (Video) -> Unit = {},
+    onDeleteVideos: (List<Video>) -> Unit = { videos -> if (videos.isNotEmpty()) videos.forEach(onDeleteVideo) }
 ) {
+    var selectedVideoIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val isSelectionMode = selectedVideoIds.isNotEmpty()
+    var isOverflowMenuOpen by remember { mutableStateOf(false) }
+
     var selectedVideoForMenu by remember { mutableStateOf<Video?>(null) }
     var renameVideoTarget by remember { mutableStateOf<Video?>(null) }
     var propertiesVideo by remember { mutableStateOf<Video?>(null) }
 
+    val toggleVideoSelection: (String) -> Unit = { id ->
+        selectedVideoIds = if (id in selectedVideoIds) {
+            selectedVideoIds - id
+        } else {
+            selectedVideoIds + id
+        }
+    }
+
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
+
+    BackHandler(enabled = isSelectionMode) {
+        selectedVideoIds = emptySet()
+    }
+
+    LaunchedEffect(isSelectionMode) {
+        if (isSelectionMode) {
+            selectedVideoForMenu = null
+            keyboardController?.hide()
+        } else {
+            isOverflowMenuOpen = false
+        }
+    }
+
+    LaunchedEffect(results) {
+        if (selectedVideoIds.isNotEmpty()) {
+            val validIds = results.mapTo(HashSet()) { it.id }
+            val pruned = selectedVideoIds.intersect(validIds)
+            if (pruned != selectedVideoIds) {
+                selectedVideoIds = pruned
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(100)
@@ -103,12 +146,24 @@ fun SearchScreen(
                 }
             } else {
                 items(results, key = { it.id }) { video ->
+                    val isVideoSelected = video.id in selectedVideoIds
                     ListVideoRow(
                         video = video,
-                        onClick = { onPlay(video) },
-                        onMoreClick = { selectedVideoForMenu = video },
+                        isSelected = isVideoSelected,
+                        isSelectionMode = isSelectionMode,
+                        onClick = {
+                            if (isSelectionMode) {
+                                toggleVideoSelection(video.id)
+                            } else {
+                                onPlay(video)
+                            }
+                        },
+                        onLongClick = {
+                            toggleVideoSelection(video.id)
+                        },
+                        onMoreClick = if (!isSelectionMode) { { selectedVideoForMenu = video } } else null,
                         dropdownMenu = {
-                            if (selectedVideoForMenu?.id == video.id) {
+                            if (!isSelectionMode && selectedVideoForMenu?.id == video.id) {
                                 VideoOptionsMenu(
                                     expanded = true,
                                     video = video,
@@ -137,71 +192,131 @@ fun SearchScreen(
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                GlassmorphicBackButton(onClick = onBack)
+                GlassmorphicBackButton(
+                    onClick = {
+                        if (isSelectionMode) {
+                            selectedVideoIds = emptySet()
+                        } else {
+                            onBack()
+                        }
+                    }
+                )
                 Spacer(Modifier.width(12.dp))
-                val pillShape = remember { RoundedCornerShape(percent = 50) }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(40.dp)
-                        .lightweightLiquidGlass(shape = pillShape)
-                        .padding(horizontal = 14.dp),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Search,
-                            contentDescription = null,
-                            tint = ExcavPalette.TextMuted,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Box(
-                            modifier = Modifier.weight(1f),
-                            contentAlignment = Alignment.CenterStart
+                AnimatedContent(
+                    targetState = isSelectionMode,
+                    transitionSpec = {
+                        fadeIn(tween(160)) togetherWith fadeOut(tween(120))
+                    },
+                    label = "search_header_mode",
+                    modifier = Modifier.weight(1f)
+                ) { inSelection ->
+                    if (inSelection) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(40.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (query.isEmpty()) {
-                                Text(
-                                    text = stringResource(R.string.search),
-                                    color = ExcavPalette.TextMuted,
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp)
+                            Text(
+                                text = "${selectedVideoIds.size} selected",
+                                color = ExcavPalette.Text,
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 18.sp
                                 )
-                            }
-                            BasicTextField(
-                                value = query,
-                                onValueChange = onQueryChange,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(focusRequester),
-                                singleLine = true,
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                    color = ExcavPalette.Text,
-                                    fontSize = 14.sp
-                                ),
-                                cursorBrush = SolidColor(ExcavPalette.Text),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search)
                             )
                         }
-                        if (query.isNotEmpty()) {
-                            Spacer(Modifier.width(4.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .clip(CircleShape)
-                                    .clickable { onQueryChange("") },
-                                contentAlignment = Alignment.Center
+                    } else {
+                        val pillShape = remember { RoundedCornerShape(percent = 50) }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(40.dp)
+                                .lightweightLiquidGlass(shape = pillShape)
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Clear,
-                                    contentDescription = "Clear",
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = null,
                                     tint = ExcavPalette.TextMuted,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
+                                Spacer(Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier.weight(1f),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    if (query.isEmpty()) {
+                                        Text(
+                                            text = stringResource(R.string.search),
+                                            color = ExcavPalette.TextMuted,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp)
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = query,
+                                        onValueChange = onQueryChange,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .focusRequester(focusRequester),
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                            color = ExcavPalette.Text,
+                                            fontSize = 14.sp
+                                        ),
+                                        cursorBrush = SolidColor(ExcavPalette.Text),
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search)
+                                    )
+                                }
+                                if (query.isNotEmpty()) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .clip(CircleShape)
+                                            .clickable { onQueryChange("") },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Clear,
+                                            contentDescription = "Clear",
+                                            tint = ExcavPalette.TextMuted,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
+                    }
+                }
+                AnimatedVisibility(
+                    visible = isSelectionMode,
+                    enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.95f),
+                    exit = fadeOut(tween(140))
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Spacer(Modifier.width(8.dp))
+                        GlassmorphicHeaderActions(
+                            isSelectionMode = true,
+                            onMoreClick = { isOverflowMenuOpen = true },
+                            dropdownMenu = {
+                                val selVideos = results.filter { it.id in selectedVideoIds }
+                                BatchDeleteOptionsMenu(
+                                    expanded = isOverflowMenuOpen,
+                                    selectedCount = selVideos.size,
+                                    onDismiss = { isOverflowMenuOpen = false },
+                                    onDelete = {
+                                        onDeleteVideos(selVideos)
+                                        selectedVideoIds = emptySet()
+                                    }
+                                )
+                            }
+                        )
                     }
                 }
             }

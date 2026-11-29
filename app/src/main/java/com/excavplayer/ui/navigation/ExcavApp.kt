@@ -178,11 +178,13 @@ fun ExcavApp(
         }
 
         val inWindowMenuHost = remember { InWindowMenuHostState() }
+        val inWindowDialogHost = remember { InWindowDialogHostState() }
 
         CompositionLocalProvider(
             LocalHazeState provides hazeState,
             LocalConfiguration provides effectiveAppConfig,
-            LocalInWindowMenuHost provides inWindowMenuHost
+            LocalInWindowMenuHost provides inWindowMenuHost,
+            LocalInWindowDialogHost provides inWindowDialogHost
         ) {
             Box(
                 modifier = Modifier.fillMaxSize()
@@ -305,7 +307,8 @@ fun ExcavApp(
                                 vm.play(it)
                             },
                             onRenameVideo = vm::renameVideo,
-                            onDeleteVideo = vm::deleteVideo
+                            onDeleteVideo = vm::deleteVideo,
+                            onDeleteVideos = { vm.deleteVideos(it) }
                         )
                     }
                 }
@@ -355,6 +358,9 @@ fun ExcavApp(
                     onDismiss = { vm.clearUserMessage() }
                 )
             }
+
+            // In-Window Liquid Glass Dialogs
+            InWindowDialogHost(host = inWindowDialogHost)
 
             // In-Window Liquid Glass Context Menu
             InWindowMenuHost(host = inWindowMenuHost)

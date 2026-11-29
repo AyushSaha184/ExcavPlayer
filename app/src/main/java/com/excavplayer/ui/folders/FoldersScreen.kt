@@ -44,6 +44,7 @@ import com.excavplayer.domain.model.Folder
 import com.excavplayer.domain.model.NaturalVideoComparator
 import com.excavplayer.domain.model.Video
 import com.excavplayer.ui.components.BatchFolderOptionsMenu
+import com.excavplayer.ui.components.BatchMixedOptionsMenu
 import com.excavplayer.ui.components.BatchVideoOptionsMenu
 import com.excavplayer.ui.components.EmptyState
 import com.excavplayer.ui.components.FolderCard
@@ -51,6 +52,7 @@ import com.excavplayer.ui.components.FolderPropertiesDialog
 import com.excavplayer.ui.components.FoldersBrandHeader
 import com.excavplayer.ui.components.ListVideoRow
 import com.excavplayer.ui.components.LocalHazeState
+import com.excavplayer.ui.components.MixedSelectionPropertiesDialog
 import com.excavplayer.ui.components.MultiVideoPropertiesDialog
 import com.excavplayer.ui.components.RenameFolderDialog
 import com.excavplayer.ui.components.RenameVideoDialog
@@ -83,7 +85,7 @@ fun FoldersScreen(
     val context = LocalContext.current
     var selectedFolderPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedVideoIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    val isSelectionMode = if (selectedFolder == null) selectedFolderPaths.isNotEmpty() else selectedVideoIds.isNotEmpty()
+    val isSelectionMode = selectedFolderPaths.isNotEmpty() || selectedVideoIds.isNotEmpty()
 
     var isOverflowMenuOpen by remember { mutableStateOf(false) }
 
@@ -91,9 +93,31 @@ fun FoldersScreen(
     var selectedVideoForMenu by remember { mutableStateOf<Video?>(null) }
     var propertiesVideo by remember { mutableStateOf<Video?>(null) }
     var propertiesMultiVideos by remember { mutableStateOf<List<Video>?>(null) }
-    var propertiesFolder by remember { mutableStateOf<Folder?>(null) }
+    var propertiesFolders by remember { mutableStateOf<List<Folder>?>(null) }
+    var propertiesMixed by remember { mutableStateOf<Pair<List<Folder>, List<Video>>?>(null) }
     var renameVideoTarget by remember { mutableStateOf<Video?>(null) }
     var renameFolderTarget by remember { mutableStateOf<Folder?>(null) }
+
+    val toggleFolderSelection: (String) -> Unit = { path ->
+        selectedFolderPaths = if (path in selectedFolderPaths) {
+            selectedFolderPaths - path
+        } else {
+            selectedFolderPaths + path
+        }
+    }
+    val toggleVideoSelection: (String) -> Unit = { id ->
+        selectedVideoIds = if (id in selectedVideoIds) {
+            selectedVideoIds - id
+        } else {
+            selectedVideoIds + id
+        }
+    }
+
+    LaunchedEffect(isSelectionMode) {
+        if (!isSelectionMode) {
+            isOverflowMenuOpen = false
+        }
+    }
 
     val thumbnailLoader = rememberThumbnailLoader()
     LaunchedEffect(folderVideos) {
@@ -106,11 +130,25 @@ fun FoldersScreen(
     LaunchedEffect(selectedFolder) {
         selectedFolderPaths = emptySet()
         selectedVideoIds = emptySet()
+        isOverflowMenuOpen = false
     }
 
     // Build the hierarchical directory tree from all detected video files
     val tree = remember(videos) {
         FolderTreeManager.buildTree(videos)
+    }
+
+    LaunchedEffect(videos, tree, folders) {
+        if (selectedVideoIds.isNotEmpty()) {
+            val validVideoIds = videos.mapTo(HashSet()) { it.id }
+            val pruned = selectedVideoIds.intersect(validVideoIds)
+            if (pruned != selectedVideoIds) selectedVideoIds = pruned
+        }
+        if (selectedFolderPaths.isNotEmpty()) {
+            val validPaths = (tree.nodesByPath.keys + folders.map { it.path }).toSet()
+            val pruned = selectedFolderPaths.intersect(validPaths)
+            if (pruned != selectedFolderPaths) selectedFolderPaths = pruned
+        }
     }
 
     // Active directory path normalized
@@ -235,21 +273,13 @@ fun FoldersScreen(
                                     isSelectionMode = isSelectionMode,
                                     onClick = {
                                         if (isSelectionMode) {
-                                            selectedFolderPaths = if (isFolderSelected) {
-                                                selectedFolderPaths - folder.path
-                                            } else {
-                                                selectedFolderPaths + folder.path
-                                            }
+                                            toggleFolderSelection(folder.path)
                                         } else {
                                             onSelectFolder(folder)
                                         }
                                     },
                                     onLongClick = {
-                                        selectedFolderPaths = if (isFolderSelected) {
-                                            selectedFolderPaths - folder.path
-                                        } else {
-                                            selectedFolderPaths + folder.path
-                                        }
+                                        toggleFolderSelection(folder.path)
                                     },
                                     modifier = Modifier.animateItem()
                                 )
@@ -258,7 +288,7 @@ fun FoldersScreen(
 
                         if (rootDirectVideos.isNotEmpty()) {
                             item(span = { GridItemSpan(maxLineSpan) }, contentType = "videos_header") {
-                                SectionTitle(stringResource(R.string.videos))
+                                SectionTitle(stringResource(R.string.videos_title))
                             }
 
                             gridItems(rootDirectVideos, key = { "root_video_${it.id}" }, span = { GridItemSpan(maxLineSpan) }, contentType = { "video_row" }) { video ->
@@ -269,21 +299,13 @@ fun FoldersScreen(
                                     isSelectionMode = isSelectionMode,
                                     onClick = {
                                         if (isSelectionMode) {
-                                            selectedVideoIds = if (isVideoSelected) {
-                                                selectedVideoIds - video.id
-                                            } else {
-                                                selectedVideoIds + video.id
-                                            }
+                                            toggleVideoSelection(video.id)
                                         } else {
                                             onPlay(video, rootDirectVideos)
                                         }
                                     },
                                     onLongClick = {
-                                        selectedVideoIds = if (isVideoSelected) {
-                                            selectedVideoIds - video.id
-                                        } else {
-                                            selectedVideoIds + video.id
-                                        }
+                                        toggleVideoSelection(video.id)
                                     },
                                     modifier = Modifier.animateItem(),
                                     onMoreClick = if (!isSelectionMode) { { selectedVideoForMenu = video } } else null,
@@ -343,21 +365,13 @@ fun FoldersScreen(
                                 isSelectionMode = isSelectionMode,
                                 onClick = {
                                     if (isSelectionMode) {
-                                        selectedFolderPaths = if (isFolderSelected) {
-                                            selectedFolderPaths - subFolder.path
-                                        } else {
-                                            selectedFolderPaths + subFolder.path
-                                        }
+                                        toggleFolderSelection(subFolder.path)
                                     } else {
                                         onSelectFolder(subFolder)
                                     }
                                 },
                                 onLongClick = {
-                                    selectedFolderPaths = if (isFolderSelected) {
-                                        selectedFolderPaths - subFolder.path
-                                    } else {
-                                        selectedFolderPaths + subFolder.path
-                                    }
+                                    toggleFolderSelection(subFolder.path)
                                 },
                                 modifier = Modifier.animateItem()
                             )
@@ -365,7 +379,7 @@ fun FoldersScreen(
 
                         if (directVideos.isNotEmpty()) {
                             item(span = { GridItemSpan(maxLineSpan) }, contentType = "videos_header") {
-                                SectionTitle(stringResource(R.string.videos))
+                                SectionTitle(stringResource(R.string.videos_title))
                             }
                         }
                     }
@@ -393,21 +407,13 @@ fun FoldersScreen(
                                 isSelectionMode = isSelectionMode,
                                 onClick = {
                                     if (isSelectionMode) {
-                                        selectedVideoIds = if (isVideoSelected) {
-                                            selectedVideoIds - video.id
-                                        } else {
-                                            selectedVideoIds + video.id
-                                        }
+                                        toggleVideoSelection(video.id)
                                     } else {
                                         onPlay(video, directVideos)
                                     }
                                 },
                                 onLongClick = {
-                                    selectedVideoIds = if (isVideoSelected) {
-                                        selectedVideoIds - video.id
-                                    } else {
-                                        selectedVideoIds + video.id
-                                    }
+                                    toggleVideoSelection(video.id)
                                 },
                                 modifier = Modifier.animateItem(),
                                 onMoreClick = if (!isSelectionMode) { { selectedVideoForMenu = video } } else null,
@@ -441,69 +447,98 @@ fun FoldersScreen(
             onBack = navigateUp,
             isScrolled = isScrolled,
             isSelectionMode = isSelectionMode,
-            selectedCount = if (selectedFolder == null) selectedFolderPaths.size else selectedVideoIds.size,
+            selectedCount = selectedFolderPaths.size + selectedVideoIds.size,
             onSearch = onSearch,
             onRefresh = onRefresh,
             onMoreClick = { isOverflowMenuOpen = true },
             dropdownMenu = {
                 if (isSelectionMode) {
-                    if (selectedFolder == null) {
-                        val selFolders = tree.rootVolumes.flatMap { it.subfolders.values }.map { it.toFolder() }.filter { it.path in selectedFolderPaths }.ifEmpty { folders.filter { it.path in selectedFolderPaths } }
-                        BatchFolderOptionsMenu(
-                            expanded = isOverflowMenuOpen,
-                            selectedFolders = selFolders,
-                            onDismiss = { isOverflowMenuOpen = false },
-                            onRename = if (selFolders.size == 1) {
-                                { renameFolderTarget = selFolders.first() }
-                            } else null,
-                            onProperties = {
-                                if (selFolders.isNotEmpty()) {
-                                    propertiesFolder = selFolders.first()
+                    val selFolders = selectedFolderPaths.mapNotNull { path ->
+                        tree.nodesByPath[path]?.toFolder() ?: folders.find { it.path == path }
+                    }
+                    val selVideos = videos.filter { it.id in selectedVideoIds }
+
+                    when {
+                        selFolders.isNotEmpty() && selVideos.isEmpty() -> {
+                            BatchFolderOptionsMenu(
+                                expanded = isOverflowMenuOpen,
+                                selectedFolders = selFolders,
+                                onDismiss = { isOverflowMenuOpen = false },
+                                onRename = if (selFolders.size == 1) {
+                                    { renameFolderTarget = selFolders.first() }
+                                } else null,
+                                onProperties = {
+                                    if (selFolders.isNotEmpty()) {
+                                        propertiesFolders = selFolders
+                                    }
+                                },
+                                onDelete = {
+                                    onDeleteFolders(selFolders)
+                                    selectedFolderPaths = emptySet()
                                 }
-                            },
-                            onDelete = {
-                                onDeleteFolders(selFolders)
-                                selectedFolderPaths = emptySet()
-                            }
-                        )
-                    } else {
-                        val selVideos = videos.filter { it.id in selectedVideoIds }
-                        BatchVideoOptionsMenu(
-                            expanded = isOverflowMenuOpen,
-                            selectedVideos = selVideos,
-                            onDismiss = { isOverflowMenuOpen = false },
-                            onPlaySelected = {
-                                if (selVideos.isNotEmpty()) {
-                                    onPlay(selVideos.first(), selVideos)
+                            )
+                        }
+                        selVideos.isNotEmpty() && selFolders.isEmpty() -> {
+                            BatchVideoOptionsMenu(
+                                expanded = isOverflowMenuOpen,
+                                selectedVideos = selVideos,
+                                onDismiss = { isOverflowMenuOpen = false },
+                                onPlaySelected = {
+                                    if (selVideos.isNotEmpty()) {
+                                        onPlay(selVideos.first(), selVideos)
+                                        selectedVideoIds = emptySet()
+                                    }
+                                },
+                                onShare = {
+                                    val uris = ArrayList<android.net.Uri>()
+                                    selVideos.forEach { uris.add(android.net.Uri.parse(it.uri)) }
+                                    val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                                        type = "video/*"
+                                        putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(intent, "Share Videos"))
+                                    selectedVideoIds = emptySet()
+                                },
+                                onRename = if (selVideos.size == 1) {
+                                    { renameVideoTarget = selVideos.first() }
+                                } else null,
+                                onProperties = {
+                                    if (selVideos.size == 1) {
+                                        propertiesVideo = selVideos.first()
+                                    } else {
+                                        propertiesMultiVideos = selVideos
+                                    }
+                                },
+                                onDelete = {
+                                    onDeleteVideos(selVideos)
                                     selectedVideoIds = emptySet()
                                 }
-                            },
-                            onShare = {
-                                val uris = ArrayList<android.net.Uri>()
-                                selVideos.forEach { uris.add(android.net.Uri.parse(it.uri)) }
-                                val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                                    type = "video/*"
-                                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            )
+                        }
+                        selFolders.isNotEmpty() && selVideos.isNotEmpty() -> {
+                            BatchMixedOptionsMenu(
+                                expanded = isOverflowMenuOpen,
+                                totalCount = selFolders.size + selVideos.size,
+                                onDismiss = { isOverflowMenuOpen = false },
+                                onProperties = {
+                                    propertiesMixed = selFolders to selVideos
+                                },
+                                onDelete = {
+                                    val folderDescendantVideos = selFolders.flatMap {
+                                        FolderTreeManager.getAllDescendantVideos(tree, it.path)
+                                    }
+                                    val combinedVideos = (folderDescendantVideos + selVideos).distinctBy { it.id }
+                                    if (combinedVideos.isNotEmpty()) {
+                                        onDeleteVideos(combinedVideos)
+                                    } else {
+                                        onDeleteFolders(selFolders)
+                                    }
+                                    selectedFolderPaths = emptySet()
+                                    selectedVideoIds = emptySet()
                                 }
-                                context.startActivity(Intent.createChooser(intent, "Share Videos"))
-                                selectedVideoIds = emptySet()
-                            },
-                            onRename = if (selVideos.size == 1) {
-                                { renameVideoTarget = selVideos.first() }
-                            } else null,
-                            onProperties = {
-                                if (selVideos.size == 1) {
-                                    propertiesVideo = selVideos.first()
-                                } else {
-                                    propertiesMultiVideos = selVideos
-                                }
-                            },
-                            onDelete = {
-                                onDeleteVideos(selVideos)
-                                selectedVideoIds = emptySet()
-                            }
-                        )
+                            )
+                        }
                     }
                 }
             },
@@ -526,10 +561,18 @@ fun FoldersScreen(
         )
     }
 
-    propertiesFolder?.let { folder ->
+    propertiesFolders?.let { targetFolders ->
         FolderPropertiesDialog(
-            folders = listOf(folder),
-            onDismiss = { propertiesFolder = null }
+            folders = targetFolders,
+            onDismiss = { propertiesFolders = null }
+        )
+    }
+
+    propertiesMixed?.let { (targetFolders, targetVideos) ->
+        MixedSelectionPropertiesDialog(
+            folders = targetFolders,
+            videos = targetVideos,
+            onDismiss = { propertiesMixed = null }
         )
     }
 

@@ -63,6 +63,7 @@ class SettingsRepositoryImpl @Inject constructor(
         val KEY_HARDWARE_ACCELERATION_MODE = stringPreferencesKey("hardware_acceleration_mode")
         val KEY_DIALOGUE_BOOST = booleanPreferencesKey("dialogue_boost")
         val KEY_MATCH_DISPLAY_REFRESH_RATE = booleanPreferencesKey("match_display_refresh_rate")
+        val KEY_HDR_BRIGHTNESS = booleanPreferencesKey("hdr_brightness_enabled")
         val KEY_LIQUID_GLASS = booleanPreferencesKey("liquid_glass_enabled")
         val KEY_REMOVE_DYNAMIC_BLUR = booleanPreferencesKey("remove_dynamic_blur")
     }
@@ -111,6 +112,7 @@ class SettingsRepositoryImpl @Inject constructor(
                 hardwareAccelerationEnabled = hwMode != "Disabled",
                 dialogueBoostEnabled = preferences[KEY_DIALOGUE_BOOST] ?: false,
                 matchDisplayRefreshRate = preferences[KEY_MATCH_DISPLAY_REFRESH_RATE] ?: false,
+                hdrBrightnessEnabled = preferences[KEY_HDR_BRIGHTNESS] ?: false,
                 liquidGlassEnabled = preferences[KEY_LIQUID_GLASS] ?: true,
                 removeDynamicBlur = preferences[KEY_REMOVE_DYNAMIC_BLUR] ?: false
             )
@@ -259,6 +261,11 @@ class SettingsRepositoryImpl @Inject constructor(
     override suspend fun updateMatchDisplayRefreshRate(enabled: Boolean) {
         logger.i(TAG, "updateMatchDisplayRefreshRate: $enabled")
         edit(KEY_MATCH_DISPLAY_REFRESH_RATE) { it[KEY_MATCH_DISPLAY_REFRESH_RATE] = enabled }
+    }
+
+    override suspend fun updateHdrBrightness(enabled: Boolean) {
+        logger.i(TAG, "updateHdrBrightness: $enabled")
+        edit(KEY_HDR_BRIGHTNESS) { it[KEY_HDR_BRIGHTNESS] = enabled }
     }
 
     override suspend fun updateLiquidGlassEnabled(enabled: Boolean) {

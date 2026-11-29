@@ -531,6 +531,12 @@ class ExcavViewModel @Inject constructor(
         }
     }
 
+    fun setHdrBrightness(enabled: Boolean) {
+        viewModelScope.launch {
+            settings.updateHdrBrightness(enabled)
+        }
+    }
+
     fun setLiquidGlassEnabled(enabled: Boolean) {
         viewModelScope.launch {
             settings.updateLiquidGlassEnabled(enabled)

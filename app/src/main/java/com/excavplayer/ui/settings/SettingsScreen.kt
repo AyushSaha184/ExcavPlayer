@@ -2,6 +2,7 @@ package com.excavplayer.ui.settings
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,13 +36,8 @@ import com.excavplayer.ui.components.ProgressiveHeaderBlur
 import com.excavplayer.ui.components.ProgressiveHeaderContainer
 import com.excavplayer.ui.components.SleekRadioButton
 import com.excavplayer.ui.components.darkUltraThinBlur
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import com.excavplayer.ui.components.AnimatedDialogContainer
-import com.excavplayer.ui.components.glassDialogSurface
+import com.excavplayer.ui.components.ExcavGlassDialog
 import com.excavplayer.ui.components.LiquidGlassButton
-import com.excavplayer.ui.components.LocalLiquidGlassEnabled
-import com.excavplayer.ui.components.liquidGlassRim
 import com.excavplayer.ui.components.LocalHazeState
 import com.excavplayer.ui.components.IosSwitch
 import com.excavplayer.ui.components.isGlassSupported
@@ -127,6 +123,14 @@ fun SettingsScreen(
                     subtitle = null,
                     checked = settings.matchDisplayRefreshRate,
                     onCheckedChange = { vm.setMatchDisplayRefreshRate(it) }
+                )
+                SettingsDivider()
+                SettingsSwitchRow(
+                    icon = SfIcons.Brightness,
+                    title = "HDR Brightness",
+                    subtitle = "Toggle brightness for HDR video playback",
+                    checked = settings.hdrBrightnessEnabled,
+                    onCheckedChange = { vm.setHdrBrightness(it) }
                 )
                 SettingsDivider()
                 SettingsNavRow(
@@ -252,7 +256,7 @@ fun SettingsScreen(
                 SettingsSwitchRow(
                     icon = SfIcons.AutoAwesome,
                     title = "Liquid Glass",
-                    subtitle = if (glassSupported) "Real refracting glass on the floating nav bar and buttons. When off, normal blur is used everywhere." else "Requires Android 12 or newer",
+                    subtitle = if (glassSupported) "Live refracting glass on bars, menus, and popups" else "Requires Android 12 or newer",
                     checked = isLiquidGlassActive,
                     enabled = glassSupported,
                     onCheckedChange = { vm.setLiquidGlassEnabled(it) }
@@ -262,9 +266,9 @@ fun SettingsScreen(
                     icon = Icons.Default.BlurOff,
                     title = "Remove dynamic blur",
                     subtitle = if (isLiquidGlassActive) {
-                        "Only available when Liquid Glass is turned off"
+                        "Turn off Liquid Glass to enable"
                     } else {
-                        "Removes all types of blur across the app and player, using solid colors instead."
+                        "Replaces app and player blur with solid surfaces"
                     },
                     checked = settings.removeDynamicBlur && !isLiquidGlassActive,
                     enabled = !isLiquidGlassActive,
@@ -511,15 +515,12 @@ private fun SettingsSectionHeader(title: String) {
 
 @Composable
 private fun SettingsCardContainer(content: @Composable ColumnScope.() -> Unit) {
-    val isGlass = LocalLiquidGlassEnabled.current && isGlassSupported()
-    val cardBorder = com.excavplayer.ui.components.adaptiveCardBorder()
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clip(ExcavShapes.Card)
-            .then(if (isGlass) Modifier.liquidGlassRim(ExcavShapes.Card) else Modifier)
-            .border(cardBorder, ExcavShapes.Card),
-        color = if (isGlass) Color(0xCC161A24) else ExcavPalette.SurfaceCard,
+            .border(BorderStroke(1.dp, ExcavPalette.Line), ExcavShapes.Card),
+        color = ExcavPalette.SurfaceCard,
         content = { Column(content = content) }
     )
 }
@@ -644,20 +645,8 @@ private fun <T> RadioChoiceDialog(
     onSelect: (T) -> Unit,
     onDismiss: () -> Unit
 ) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        AnimatedDialogContainer(
-            modifier = Modifier
-                .fillMaxWidth(0.90f)
-                .wrapContentHeight()
-                .glassDialogSurface(
-                    shape = RoundedCornerShape(22.dp)
-                )
-                .padding(22.dp)
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+    ExcavGlassDialog(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = title,
                     color = ExcavPalette.Text,
@@ -723,6 +712,5 @@ private fun <T> RadioChoiceDialog(
                     }
                 }
             }
-        }
     }
 }

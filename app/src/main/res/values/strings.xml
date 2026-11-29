@@ -44,6 +44,7 @@
 
     <string name="video">video</string>
     <string name="videos">videos</string>
+    <string name="videos_title">Videos</string>
     <string name="thumbnail_description">Thumbnail for %1$s</string>
 
     <!-- Content Descriptions -->

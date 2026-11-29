@@ -82,7 +82,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import com.excavplayer.domain.model.EqualizerState
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.Job
@@ -255,6 +254,7 @@ fun PlayerScreen(
 
     // Auto-fade player controls after 4s of inactivity while playing (resets whenever screen is touched)
     var isUserTouchingScreen by remember { mutableStateOf(false) }
+    var isSwipeGestureActive by remember { mutableStateOf(false) }
     var resetControlsTimerKey by remember { mutableIntStateOf(0) }
     val onUserInteraction: () -> Unit = remember { { resetControlsTimerKey++ } }
 
@@ -268,13 +268,12 @@ fun PlayerScreen(
     val isPip = (activity?.isInPictureInPictureMode == true) || state.isInPictureInPicture
 
     // Dynamic HDR Window Color Mode:
-    // Only switch on ActivityInfo.COLOR_MODE_HDR when the player is in exclusive fullscreen mode
+    // Only switch on ActivityInfo.COLOR_MODE_HDR when HDR Brightness is enabled and the player is in exclusive fullscreen mode
     // (i.e. NOT in multi-window / split-screen, and NOT in PiP).
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        val configuration = LocalConfiguration.current
         val isInMultiWindow = activity?.isInMultiWindowMode == true
         val isFullscreen = !isInMultiWindow && !isPip
-        val shouldEnableHdr = state.isHdr && isFullscreen
+        val shouldEnableHdr = state.isHdr && isFullscreen && settings.hdrBrightnessEnabled
         DisposableEffect(shouldEnableHdr, activity) {
             val window = activity?.window
             if (window != null) {
@@ -286,6 +285,18 @@ fun PlayerScreen(
             }
             onDispose {
                 window?.colorMode = ActivityInfo.COLOR_MODE_DEFAULT
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            val desiredHeadroom = if (state.isHdr && !shouldEnableHdr) 1.0f else 0.0f
+            DisposableEffect(desiredHeadroom, activity, activeSurfaceView) {
+                val window = activity?.window
+                window?.setDesiredHdrHeadroom(desiredHeadroom)
+                activeSurfaceView?.setDesiredHdrHeadroom(desiredHeadroom)
+                onDispose {
+                    window?.setDesiredHdrHeadroom(0.0f)
+                    activeSurfaceView?.setDesiredHdrHeadroom(0.0f)
+                }
             }
         }
     }
@@ -523,142 +534,152 @@ fun PlayerScreen(
                     var totalDragDelta = Offset.Zero
                     var currentEffectiveVol = 1.0f
 
-                    detectDragGestures(
-                        onDragStart = { startOffset ->
-                            pendingDoubleTapSeekJob?.cancel()
-                            // Ignore touches in top 20% (status bar pull-down zone) and bottom 18% (nav bar zone)
-                            val safeTop = size.height * 0.20f
-                            val safeBottom = size.height * 0.82f
-                            val safeLeft = size.width * 0.08f
-                            val safeRight = size.width * 0.92f
-                            isDragEligible = startOffset.y in safeTop..safeBottom && startOffset.x in safeLeft..safeRight
-                            if (!isDragEligible) return@detectDragGestures
+                    try {
+                        detectDragGestures(
+                            onDragStart = { startOffset ->
+                                pendingDoubleTapSeekJob?.cancel()
+                                // Ignore touches in top 20% (status bar pull-down zone) and bottom 18% (nav bar zone)
+                                val safeTop = size.height * 0.20f
+                                val safeBottom = size.height * 0.82f
+                                val safeLeft = size.width * 0.08f
+                                val safeRight = size.width * 0.92f
+                                isDragEligible = startOffset.y in safeTop..safeBottom && startOffset.x in safeLeft..safeRight
+                                if (!isDragEligible) return@detectDragGestures
 
-                            dragMode = DragClassifierMode.NONE
-                            startTouch = startOffset
-                            totalDragDelta = Offset.Zero
-                            val pos = player.playbackPosition.value
-                            originPositionMs = ScrubMath.scrubOrigin(scrubState?.targetMs, pos.currentPositionMs)
-                            currentDurationMs = pos.durationMs.coerceAtLeast(0L)
+                                dragMode = DragClassifierMode.NONE
+                                startTouch = startOffset
+                                totalDragDelta = Offset.Zero
+                                val pos = player.playbackPosition.value
+                                originPositionMs = ScrubMath.scrubOrigin(scrubState?.targetMs, pos.currentPositionMs)
+                                currentDurationMs = pos.durationMs.coerceAtLeast(0L)
 
-                            audioManager?.let { am ->
-                                val maxVol = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                                val curDeviceVol = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
-                                val playerVol = state.playback.volume
-                                currentEffectiveVol = if (playerVol > 1.0f) {
-                                    playerVol.coerceIn(1.0f, 2.0f)
-                                } else {
-                                    (curDeviceVol.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
-                                }
-                            }
-                        },
-                        onDragEnd = {
-                            if (dragMode == DragClassifierMode.HORIZONTAL_SEEK) {
-                                scrubState?.let { s ->
-                                    player.seekTo(s.targetMs)
-                                }
-                                scrubState = null
-                            }
-                            dragMode = DragClassifierMode.NONE
-                            isDragEligible = false
-                            gestureHudText = null
-                            gestureHudIcon = null
-                            gestureHudProgress = 0f
-                            gestureHudIsBoost = false
-                            onUserInteraction()
-                        },
-                        onDragCancel = {
-                            if (dragMode == DragClassifierMode.HORIZONTAL_SEEK) {
-                                scrubState = null
-                            }
-                            dragMode = DragClassifierMode.NONE
-                            isDragEligible = false
-                            gestureHudText = null
-                            gestureHudIcon = null
-                            gestureHudProgress = 0f
-                            gestureHudIsBoost = false
-                        },
-                        onDrag = { change, dragAmount ->
-                            if (!isDragEligible) return@detectDragGestures
-
-                            totalDragDelta += dragAmount
-
-                            // Classify once after touch-slop (~14dp)
-                            if (dragMode == DragClassifierMode.NONE) {
-                                val slopPx = 14.dp.toPx()
-                                if (totalDragDelta.getDistance() >= slopPx) {
-                                    if (Math.abs(totalDragDelta.x) > Math.abs(totalDragDelta.y)) {
-                                        if (currentDurationMs > 0L) {
-                                            dragMode = DragClassifierMode.HORIZONTAL_SEEK
-                                            controlsVisible = true
-                                        }
+                                audioManager?.let { am ->
+                                    val maxVol = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                    val curDeviceVol = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+                                    val playerVol = state.playback.volume
+                                    currentEffectiveVol = if (playerVol > 1.0f) {
+                                        playerVol.coerceIn(1.0f, 2.0f)
                                     } else {
-                                        dragMode = DragClassifierMode.VERTICAL
+                                        (curDeviceVol.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
                                     }
-                                } else {
-                                    return@detectDragGestures
                                 }
-                            }
+                            },
+                            onDragEnd = {
+                                if (dragMode == DragClassifierMode.HORIZONTAL_SEEK) {
+                                    scrubState?.let { s ->
+                                        player.seekTo(s.targetMs)
+                                    }
+                                    scrubState = null
+                                }
+                                dragMode = DragClassifierMode.NONE
+                                isDragEligible = false
+                                isSwipeGestureActive = false
+                                gestureHudText = null
+                                gestureHudIcon = null
+                                gestureHudProgress = 0f
+                                gestureHudIsBoost = false
+                                onUserInteraction()
+                            },
+                            onDragCancel = {
+                                if (dragMode == DragClassifierMode.HORIZONTAL_SEEK) {
+                                    scrubState = null
+                                }
+                                dragMode = DragClassifierMode.NONE
+                                isDragEligible = false
+                                isSwipeGestureActive = false
+                                gestureHudText = null
+                                gestureHudIcon = null
+                                gestureHudProgress = 0f
+                                gestureHudIsBoost = false
+                            },
+                            onDrag = { change, dragAmount ->
+                                if (!isDragEligible) return@detectDragGestures
 
-                            change.consume()
+                                totalDragDelta += dragAmount
 
-                            if (dragMode == DragClassifierMode.HORIZONTAL_SEEK) {
-                                controlsVisible = true
-                                // Medium sensitivity: drag fraction of screen width → target
-                                val deltaX = change.position.x - startTouch.x
-                                val targetMs = ScrubMath.targetFromSwipe(
-                                    originPositionMs = originPositionMs,
-                                    dragFraction = deltaX / size.width,
-                                    durationMs = currentDurationMs
-                                )
-
-                                scrubState = ScrubState(targetMs, ScrubSource.SWIPE)
-                                // Do not set gestureHudText for seek so middle box does not show
-                            } else if (dragMode == DragClassifierMode.VERTICAL) {
-                                val isLeft = startTouch.x < size.width / 2
-                                if (isLeft && settings.brightnessGestureEnabled) {
-                                    val currentBrightness = activity?.window?.attributes?.screenBrightness?.takeIf { it >= 0f } ?: 0.5f
-                                    val newBrightness = (currentBrightness - (dragAmount.y / size.height) * 1.5f).coerceIn(0.01f, 1f)
-                                    activity?.window?.attributes = activity.window.attributes.apply { screenBrightness = newBrightness }
-                                    gestureHudText = "Brightness ${(newBrightness * 100).toInt()}%"
-                                    gestureHudProgress = newBrightness
-                                    gestureHudIsBoost = false
-                                    gestureHudIcon = Icons.Default.WbSunny
-                                } else if (!isLeft && settings.volumeGestureEnabled) {
-                                    audioManager?.let { am ->
-                                        val maxVol = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                                        val delta = -(dragAmount.y / (size.height * 0.75f)) * 1.25f
-                                        currentEffectiveVol = (currentEffectiveVol + delta).coerceIn(0f, 2.0f)
-
-                                        if (currentEffectiveVol <= 1.0f) {
-                                            if (state.playback.volume > 1.0f) {
-                                                player.setVolume(1.0f)
-                                            }
-                                            val targetDeviceVol = (currentEffectiveVol * maxVol).roundToInt().coerceIn(0, maxVol)
-                                            am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, targetDeviceVol, 0)
-                                            val volPercent = (currentEffectiveVol * 100f).roundToInt()
-                                            gestureHudText = "Volume $volPercent%"
-                                            gestureHudProgress = currentEffectiveVol
-                                            gestureHudIsBoost = false
-                                            gestureHudIcon = if (targetDeviceVol == 0) {
-                                                Icons.AutoMirrored.Filled.VolumeOff
-                                            } else {
-                                                Icons.AutoMirrored.Filled.VolumeUp
+                                // Classify once after touch-slop (~14dp)
+                                if (dragMode == DragClassifierMode.NONE) {
+                                    val slopPx = 14.dp.toPx()
+                                    if (totalDragDelta.getDistance() >= slopPx) {
+                                        if (Math.abs(totalDragDelta.x) > Math.abs(totalDragDelta.y)) {
+                                            if (currentDurationMs > 0L) {
+                                                dragMode = DragClassifierMode.HORIZONTAL_SEEK
+                                                isSwipeGestureActive = true
+                                                controlsVisible = true
                                             }
                                         } else {
-                                            am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, maxVol, 0)
-                                            player.setVolume(currentEffectiveVol)
-                                            val volPercent = (currentEffectiveVol * 100f).roundToInt()
-                                            gestureHudText = "Volume $volPercent% (Boost)"
-                                            gestureHudProgress = (currentEffectiveVol - 1.0f).coerceIn(0f, 1f)
-                                            gestureHudIsBoost = true
-                                            gestureHudIcon = Icons.AutoMirrored.Filled.VolumeUp
+                                            dragMode = DragClassifierMode.VERTICAL
+                                            val isLeft = startTouch.x < size.width / 2
+                                            isSwipeGestureActive = (isLeft && settings.brightnessGestureEnabled) ||
+                                                (!isLeft && settings.volumeGestureEnabled)
+                                        }
+                                    } else {
+                                        return@detectDragGestures
+                                    }
+                                }
+
+                                change.consume()
+
+                                if (dragMode == DragClassifierMode.HORIZONTAL_SEEK) {
+                                    controlsVisible = true
+                                    // Medium sensitivity: drag fraction of screen width → target
+                                    val deltaX = change.position.x - startTouch.x
+                                    val targetMs = ScrubMath.targetFromSwipe(
+                                        originPositionMs = originPositionMs,
+                                        dragFraction = deltaX / size.width,
+                                        durationMs = currentDurationMs
+                                    )
+
+                                    scrubState = ScrubState(targetMs, ScrubSource.SWIPE)
+                                    // Do not set gestureHudText for seek so middle box does not show
+                                } else if (dragMode == DragClassifierMode.VERTICAL) {
+                                    val isLeft = startTouch.x < size.width / 2
+                                    if (isLeft && settings.brightnessGestureEnabled) {
+                                        val currentBrightness = activity?.window?.attributes?.screenBrightness?.takeIf { it >= 0f } ?: 0.5f
+                                        val newBrightness = (currentBrightness - (dragAmount.y / size.height) * 1.5f).coerceIn(0.01f, 1f)
+                                        activity?.window?.attributes = activity.window.attributes.apply { screenBrightness = newBrightness }
+                                        gestureHudText = "Brightness ${(newBrightness * 100).toInt()}%"
+                                        gestureHudProgress = newBrightness
+                                        gestureHudIsBoost = false
+                                        gestureHudIcon = Icons.Default.WbSunny
+                                    } else if (!isLeft && settings.volumeGestureEnabled) {
+                                        audioManager?.let { am ->
+                                            val maxVol = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                            val delta = -(dragAmount.y / (size.height * 0.75f)) * 1.25f
+                                            currentEffectiveVol = (currentEffectiveVol + delta).coerceIn(0f, 2.0f)
+
+                                            if (currentEffectiveVol <= 1.0f) {
+                                                if (state.playback.volume > 1.0f) {
+                                                    player.setVolume(1.0f)
+                                                }
+                                                val targetDeviceVol = (currentEffectiveVol * maxVol).roundToInt().coerceIn(0, maxVol)
+                                                am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, targetDeviceVol, 0)
+                                                val volPercent = (currentEffectiveVol * 100f).roundToInt()
+                                                gestureHudText = "Volume $volPercent%"
+                                                gestureHudProgress = currentEffectiveVol
+                                                gestureHudIsBoost = false
+                                                gestureHudIcon = if (targetDeviceVol == 0) {
+                                                    Icons.AutoMirrored.Filled.VolumeOff
+                                                } else {
+                                                    Icons.AutoMirrored.Filled.VolumeUp
+                                                }
+                                            } else {
+                                                am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, maxVol, 0)
+                                                player.setVolume(currentEffectiveVol)
+                                                val volPercent = (currentEffectiveVol * 100f).roundToInt()
+                                                gestureHudText = "Volume $volPercent% (Boost)"
+                                                gestureHudProgress = (currentEffectiveVol - 1.0f).coerceIn(0f, 1f)
+                                                gestureHudIsBoost = true
+                                                gestureHudIcon = Icons.AutoMirrored.Filled.VolumeUp
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
-                    )
+                        )
+                    } finally {
+                        isSwipeGestureActive = false
+                    }
                 }
             }
     ) {
@@ -1010,6 +1031,7 @@ fun PlayerScreen(
                         isCompact = isCompact,
                         splitScale = splitScale,
                         isSheetOpen = activeSheet != null,
+                        isSwipeGestureActive = isSwipeGestureActive,
                         onClose = {
                             if (!keepAudioOnBackground && !state.isBackgroundAudio) {
                                 vm.player.pause()
@@ -1183,6 +1205,7 @@ private fun PlayerControlsOverlay(
     isCompact: Boolean = false,
     splitScale: Float = 1f,
     isSheetOpen: Boolean = false,
+    isSwipeGestureActive: Boolean = false,
     scrubState: ScrubState? = null,
     onScrubStart: () -> Unit = {},
     onScrubChange: (Long) -> Unit = {},
@@ -1422,78 +1445,90 @@ private fun PlayerControlsOverlay(
                 label = "playPauseScale"
             )
 
-            Row(
-                modifier = Modifier.align(Alignment.Center),
-                horizontalArrangement = Arrangement.spacedBy(centerSpacing),
-                verticalAlignment = Alignment.CenterVertically
+            AnimatedVisibility(
+                visible = !isSwipeGestureActive && !isSheetOpen,
+                enter = fadeIn(tween(140, easing = ExcavEaseOut)) + scaleIn(
+                    initialScale = 0.92f,
+                    animationSpec = tween(140, easing = ExcavEaseOut)
+                ),
+                exit = fadeOut(tween(100, easing = ExcavEaseOut)) + scaleOut(
+                    targetScale = 0.92f,
+                    animationSpec = tween(100, easing = ExcavEaseOut)
+                ),
+                modifier = Modifier.align(Alignment.Center)
             ) {
-                IconButton(
-                    enabled = hasPrevious && !isSheetOpen,
-                    onClick = {
-                        if (isSheetOpen) return@IconButton
-                        onInteraction()
-                        onPlayPrevious()
-                    },
-                    modifier = Modifier
-                        .size(centerSkipSize)
-                        .playerGlass(CircleShape)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(centerSpacing),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.SkipPrevious,
-                        contentDescription = "Previous Video",
-                        tint = if (hasPrevious) Color.White else Color.White.copy(alpha = 0.35f),
-                        modifier = Modifier.size(centerSkipIconSize)
-                    )
-                }
-
-                IconButton(
-                    onClick = {
-                        if (isSheetOpen) return@IconButton
-                        onInteraction()
-                        if (state.playback.isPlaying) player.pause() else player.resume()
-                    },
-                    modifier = Modifier
-                        .size(centerPlaySize)
-                        .playerGlass(CircleShape)
-                        .graphicsLayer {
-                            scaleX = playPauseScale
-                            scaleY = playPauseScale
-                        }
-                ) {
-                    AnimatedContent(
-                        targetState = state.playback.isPlaying,
-                        transitionSpec = {
-                            (fadeIn(tween(160)) + scaleIn(initialScale = 0.82f))
-                                .togetherWith(fadeOut(tween(120)) + scaleOut(targetScale = 0.82f))
+                    IconButton(
+                        enabled = hasPrevious && !isSheetOpen,
+                        onClick = {
+                            if (isSheetOpen) return@IconButton
+                            onInteraction()
+                            onPlayPrevious()
                         },
-                        label = "play_pause_icon"
-                    ) { isPlaying ->
+                        modifier = Modifier
+                            .size(centerSkipSize)
+                            .playerGlass(CircleShape)
+                    ) {
                         Icon(
-                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = stringResource(R.string.cd_play_pause),
-                            tint = Color.White,
-                            modifier = Modifier.size(centerPlayIconSize)
+                            imageVector = Icons.Default.SkipPrevious,
+                            contentDescription = "Previous Video",
+                            tint = if (hasPrevious) Color.White else Color.White.copy(alpha = 0.35f),
+                            modifier = Modifier.size(centerSkipIconSize)
                         )
                     }
-                }
 
-                IconButton(
-                    enabled = hasNext && !isSheetOpen,
-                    onClick = {
-                        if (isSheetOpen) return@IconButton
-                        onInteraction()
-                        onPlayNext()
-                    },
-                    modifier = Modifier
-                        .size(centerSkipSize)
-                        .playerGlass(CircleShape)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.SkipNext,
-                        contentDescription = "Next Video",
-                        tint = if (hasNext) Color.White else Color.White.copy(alpha = 0.35f),
-                        modifier = Modifier.size(centerSkipIconSize)
-                    )
+                    IconButton(
+                        onClick = {
+                            if (isSheetOpen) return@IconButton
+                            onInteraction()
+                            if (state.playback.isPlaying) player.pause() else player.resume()
+                        },
+                        modifier = Modifier
+                            .size(centerPlaySize)
+                            .playerGlass(CircleShape)
+                            .graphicsLayer {
+                                scaleX = playPauseScale
+                                scaleY = playPauseScale
+                            }
+                    ) {
+                        AnimatedContent(
+                            targetState = state.playback.isPlaying,
+                            transitionSpec = {
+                                (fadeIn(tween(160)) + scaleIn(initialScale = 0.82f))
+                                    .togetherWith(fadeOut(tween(120)) + scaleOut(targetScale = 0.82f))
+                            },
+                            label = "play_pause_icon"
+                        ) { isPlaying ->
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = stringResource(R.string.cd_play_pause),
+                                tint = Color.White,
+                                modifier = Modifier.size(centerPlayIconSize)
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        enabled = hasNext && !isSheetOpen,
+                        onClick = {
+                            if (isSheetOpen) return@IconButton
+                            onInteraction()
+                            onPlayNext()
+                        },
+                        modifier = Modifier
+                            .size(centerSkipSize)
+                            .playerGlass(CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SkipNext,
+                            contentDescription = "Next Video",
+                            tint = if (hasNext) Color.White else Color.White.copy(alpha = 0.35f),
+                            modifier = Modifier.size(centerSkipIconSize)
+                        )
+                    }
                 }
             }
 

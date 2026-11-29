@@ -55,9 +55,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.animation.core.snap
@@ -103,9 +102,11 @@ private val SelectionDimFade = tween<Float>(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun Modifier.tactilePress(
+fun Modifier.tactileCard(
+    shape: Shape,
+    border: BorderStroke,
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
-    pressScale: Float = 0.97f,
+    pressScale: Float = 0.98f,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ): Modifier {
@@ -113,16 +114,18 @@ fun Modifier.tactilePress(
     val scale by animateFloatAsState(
         targetValue = if (isPressed) pressScale else 1f,
         animationSpec = spring(
-            dampingRatio = 0.75f,
+            dampingRatio = 0.78f,
             stiffness = if (isPressed) Spring.StiffnessMedium else Spring.StiffnessLow
         ),
-        label = "tactilePressScale"
+        label = "tactileCardScale"
     )
     return this
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
         }
+        .clip(shape)
+        .border(border = border, shape = shape)
         .combinedClickable(
             interactionSource = interactionSource,
             indication = ripple(bounded = true, color = ExcavPalette.Blue.copy(alpha = 0.2f)),
@@ -844,12 +847,9 @@ fun VideoCard(
             .graphicsLayer {
                 alpha = animatedAlpha
             }
-            .clip(ExcavShapes.Card)
-            .border(
+            .tactileCard(
+                shape = ExcavShapes.Card,
                 border = cardBorder,
-                shape = ExcavShapes.Card
-            )
-            .tactilePress(
                 onClick = onClick,
                 onLongClick = onLongClick
             ),
@@ -986,9 +986,11 @@ fun PosterCard(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .clip(ExcavShapes.Card)
-            .border(1.dp, ExcavPalette.Line, ExcavShapes.Card)
-            .tactilePress(onClick = onClick),
+            .tactileCard(
+                shape = ExcavShapes.Card,
+                border = BorderStroke(1.dp, ExcavPalette.Line),
+                onClick = onClick
+            ),
         color = ExcavPalette.SurfaceCard
     ) {
         Column {
@@ -1170,12 +1172,9 @@ fun GroupCard(
             .graphicsLayer {
                 alpha = animatedAlpha
             }
-            .clip(cardShape)
-            .border(
+            .tactileCard(
+                shape = cardShape,
                 border = cardBorder,
-                shape = cardShape
-            )
-            .tactilePress(
                 onClick = onClick,
                 onLongClick = onLongClick
             ),
@@ -1303,12 +1302,9 @@ fun ContinueWatchingRowCard(
             .graphicsLayer {
                 alpha = animatedAlpha
             }
-            .clip(ExcavShapes.Card)
-            .border(
+            .tactileCard(
+                shape = ExcavShapes.Card,
                 border = cardBorder,
-                shape = ExcavShapes.Card
-            )
-            .tactilePress(
                 onClick = onClick,
                 onLongClick = onLongClick
             ),
@@ -1445,12 +1441,9 @@ fun FolderCard(
             .graphicsLayer {
                 alpha = animatedAlpha
             }
-            .clip(cardShape)
-            .border(
+            .tactileCard(
+                shape = cardShape,
                 border = cardBorder,
-                shape = cardShape
-            )
-            .tactilePress(
                 onClick = onClick,
                 onLongClick = onLongClick
             ),
@@ -1588,9 +1581,11 @@ fun FolderRow(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .clip(ExcavShapes.Row)
-            .border(1.dp, ExcavPalette.Line, ExcavShapes.Row)
-            .tactilePress(onClick = onClick),
+            .tactileCard(
+                shape = ExcavShapes.Row,
+                border = BorderStroke(1.dp, ExcavPalette.Line),
+                onClick = onClick
+            ),
         color = ExcavPalette.SurfaceCard
     ) {
         Row(
@@ -1684,12 +1679,9 @@ fun ListVideoRow(
             .graphicsLayer {
                 alpha = animatedAlpha
             }
-            .clip(ExcavShapes.Row)
-            .border(
+            .tactileCard(
+                shape = ExcavShapes.Row,
                 border = rowBorder,
-                shape = ExcavShapes.Row
-            )
-            .tactilePress(
                 onClick = onClick,
                 onLongClick = onLongClick
             ),
@@ -2127,19 +2119,8 @@ fun VideoOptionsMenu(
 
 @Composable
 fun VideoPropertiesDialog(video: Video, onDismiss: () -> Unit) {
-    val hazeState = LocalHazeState.current
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        AnimatedDialogContainer(
-            modifier = Modifier
-                .fillMaxWidth(0.90f)
-                .wrapContentHeight()
-                .glassDialogSurface(shape = RoundedCornerShape(22.dp))
-                .padding(22.dp)
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+    ExcavGlassDialog(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = "File Properties",
                     color = ExcavPalette.Text,
@@ -2183,7 +2164,6 @@ fun VideoPropertiesDialog(video: Video, onDismiss: () -> Unit) {
                     }
                 }
             }
-        }
     }
 }
 
@@ -2204,6 +2184,79 @@ private fun PropertyItem(label: String, value: String) {
     }
 }
 
+internal fun formatDeleteMenuText(selectedCount: Int): String =
+    if (selectedCount >= 2) "Delete ($selectedCount)" else "Delete"
+
+@Composable
+internal fun BatchOptionsMenuContainer(
+    menuKey: String,
+    expanded: Boolean,
+    selectionCount: Int,
+    onDismiss: () -> Unit,
+    inWindowContent: @Composable ColumnScope.(dismiss: () -> Unit) -> Unit,
+    dropdownContent: @Composable ColumnScope.() -> Unit
+) {
+    val host = LocalInWindowMenuHost.current
+    if (host != null) {
+        var anchorBounds by remember { mutableStateOf<Rect?>(null) }
+
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .onGloballyPositioned { coords ->
+                    if (coords.isAttached) {
+                        val b = coords.boundsInWindow()
+                        if (b.width > 0f && b.height > 0f) {
+                            anchorBounds = b
+                            host.updateAnchor(b)
+                        }
+                    }
+                }
+        )
+
+        val currentOnDismiss by rememberUpdatedState(onDismiss)
+        val currentInWindowContent by rememberUpdatedState(inWindowContent)
+
+        LaunchedEffect(expanded, selectionCount, menuKey) {
+            if (expanded) {
+                host.show(
+                    key = menuKey,
+                    data = InWindowMenuData(
+                        anchorBounds = anchorBounds ?: Rect.Zero,
+                        onDismiss = { currentOnDismiss() },
+                        content = {
+                            currentInWindowContent { host.dismiss() }
+                        }
+                    )
+                )
+            } else {
+                host.dismissIfKey(menuKey)
+            }
+        }
+
+        DisposableEffect(menuKey) {
+            onDispose {
+                host.dismissIfKey(menuKey)
+            }
+        }
+        return
+    }
+
+    val menuShape = RoundedCornerShape(14.dp)
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        offset = DpOffset(x = 0.dp, y = 0.dp),
+        shape = menuShape,
+        containerColor = Color.Transparent,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = null,
+        modifier = Modifier.glassMenu(shape = menuShape),
+        content = dropdownContent
+    )
+}
+
 @Composable
 fun BatchVideoOptionsMenu(
     expanded: Boolean,
@@ -2215,162 +2268,114 @@ fun BatchVideoOptionsMenu(
     onProperties: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val host = LocalInWindowMenuHost.current
-    if (host != null) {
-        val menuKey = "batch_video_menu"
-        var anchorBounds by remember { mutableStateOf<Rect?>(null) }
+    val currentOnPlay by rememberUpdatedState(onPlaySelected)
+    val currentOnShare by rememberUpdatedState(onShare)
+    val currentOnRename by rememberUpdatedState(onRename)
+    val currentOnProperties by rememberUpdatedState(onProperties)
+    val currentOnDelete by rememberUpdatedState(onDelete)
 
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .onGloballyPositioned { coords ->
-                    if (coords.isAttached) {
-                        val b = coords.boundsInWindow()
-                        if (b.width > 0f && b.height > 0f) {
-                            anchorBounds = b
-                            host.updateAnchor(b)
-                        }
-                    }
-                }
-        )
-
-        val currentOnDismiss by rememberUpdatedState(onDismiss)
-        val currentOnPlay by rememberUpdatedState(onPlaySelected)
-        val currentOnShare by rememberUpdatedState(onShare)
-        val currentOnRename by rememberUpdatedState(onRename)
-        val currentOnProperties by rememberUpdatedState(onProperties)
-        val currentOnDelete by rememberUpdatedState(onDelete)
-
-        LaunchedEffect(expanded, selectedVideos.size) {
-            if (expanded) {
-                host.show(
-                    key = menuKey,
-                    data = InWindowMenuData(
-                        anchorBounds = anchorBounds ?: Rect.Zero,
-                        onDismiss = { currentOnDismiss() },
-                        content = {
-                            if (selectedVideos.size == 1) {
-                                InWindowMenuItem(
-                                    text = "Play",
-                                    icon = Icons.Default.PlayArrow,
-                                    onClick = {
-                                        host.dismiss()
-                                        currentOnPlay()
-                                    }
-                                )
-                            }
-                            InWindowMenuItem(
-                                text = "Share",
-                                icon = Icons.Default.Share,
-                                onClick = {
-                                    host.dismiss()
-                                    currentOnShare()
-                                }
-                            )
-                            val renameAction = currentOnRename
-                            if (selectedVideos.size == 1 && renameAction != null) {
-                                InWindowMenuItem(
-                                    text = "Rename",
-                                    icon = Icons.Default.Edit,
-                                    onClick = {
-                                        host.dismiss()
-                                        renameAction()
-                                    }
-                                )
-                            }
-                            InWindowMenuItem(
-                                text = "Properties",
-                                icon = Icons.Default.Info,
-                                onClick = {
-                                    host.dismiss()
-                                    currentOnProperties()
-                                }
-                            )
-                            InWindowMenuDivider()
-                            InWindowMenuItem(
-                                text = "Delete (${selectedVideos.size})",
-                                icon = Icons.Default.Delete,
-                                isDestructive = true,
-                                onClick = {
-                                    host.dismiss()
-                                    currentOnDelete()
-                                }
-                            )
-                        }
-                    )
-                )
-            } else {
-                host.dismissIfKey(menuKey)
-            }
-        }
-
-        DisposableEffect(Unit) {
-            onDispose {
-                host.dismissIfKey(menuKey)
-            }
-        }
-        return
-    }
-
-    val menuShape = RoundedCornerShape(14.dp)
-    DropdownMenu(
+    BatchOptionsMenuContainer(
+        menuKey = "batch_video_menu",
         expanded = expanded,
-        onDismissRequest = onDismiss,
-        offset = DpOffset(x = 0.dp, y = 0.dp),
-        shape = menuShape,
-        containerColor = Color.Transparent,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-        border = null,
-        modifier = Modifier.glassMenu(shape = menuShape)
-    ) {
-        if (selectedVideos.size == 1) {
-            DropdownMenuItem(
-                text = { Text("Play", color = ExcavPalette.Text) },
-                leadingIcon = { Icon(Icons.Default.PlayArrow, null, tint = ExcavPalette.Text) },
+        selectionCount = selectedVideos.size,
+        onDismiss = onDismiss,
+        inWindowContent = { dismiss ->
+            if (selectedVideos.size == 1) {
+                InWindowMenuItem(
+                    text = "Play",
+                    icon = Icons.Default.PlayArrow,
+                    onClick = {
+                        dismiss()
+                        currentOnPlay()
+                    }
+                )
+            }
+            InWindowMenuItem(
+                text = "Share",
+                icon = Icons.Default.Share,
                 onClick = {
-                    onPlaySelected()
+                    dismiss()
+                    currentOnShare()
+                }
+            )
+            val renameAction = currentOnRename
+            if (selectedVideos.size == 1 && renameAction != null) {
+                InWindowMenuItem(
+                    text = "Rename",
+                    icon = Icons.Default.Edit,
+                    onClick = {
+                        dismiss()
+                        renameAction()
+                    }
+                )
+            }
+            InWindowMenuItem(
+                text = "Properties",
+                icon = Icons.Default.Info,
+                onClick = {
+                    dismiss()
+                    currentOnProperties()
+                }
+            )
+            InWindowMenuDivider()
+            InWindowMenuItem(
+                text = formatDeleteMenuText(selectedVideos.size),
+                icon = Icons.Default.Delete,
+                isDestructive = true,
+                onClick = {
+                    dismiss()
+                    currentOnDelete()
+                }
+            )
+        },
+        dropdownContent = {
+            if (selectedVideos.size == 1) {
+                DropdownMenuItem(
+                    text = { Text("Play", color = ExcavPalette.Text) },
+                    leadingIcon = { Icon(Icons.Default.PlayArrow, null, tint = ExcavPalette.Text) },
+                    onClick = {
+                        onPlaySelected()
+                        onDismiss()
+                    }
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("Share", color = ExcavPalette.Text) },
+                leadingIcon = { Icon(Icons.Default.Share, null, tint = ExcavPalette.Text) },
+                onClick = {
+                    onShare()
+                    onDismiss()
+                }
+            )
+            if (selectedVideos.size == 1 && onRename != null) {
+                DropdownMenuItem(
+                    text = { Text("Rename", color = ExcavPalette.Text) },
+                    leadingIcon = { Icon(Icons.Default.Edit, null, tint = ExcavPalette.Text) },
+                    onClick = {
+                        onRename()
+                        onDismiss()
+                    }
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("Properties", color = ExcavPalette.Text) },
+                leadingIcon = { Icon(Icons.Default.Info, null, tint = ExcavPalette.Text) },
+                onClick = {
+                    onProperties()
+                    onDismiss()
+                }
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = ExcavPalette.Line.copy(alpha = 0.5f))
+            DropdownMenuItem(
+                text = { Text(formatDeleteMenuText(selectedVideos.size), color = ExcavPalette.Error) },
+                leadingIcon = { Icon(Icons.Default.Delete, null, tint = ExcavPalette.Error) },
+                onClick = {
+                    onDelete()
                     onDismiss()
                 }
             )
         }
-        DropdownMenuItem(
-            text = { Text("Share", color = ExcavPalette.Text) },
-            leadingIcon = { Icon(Icons.Default.Share, null, tint = ExcavPalette.Text) },
-            onClick = {
-                onShare()
-                onDismiss()
-            }
-        )
-        // If multiple files selected, remove rename option
-        if (selectedVideos.size == 1 && onRename != null) {
-            DropdownMenuItem(
-                text = { Text("Rename", color = ExcavPalette.Text) },
-                leadingIcon = { Icon(Icons.Default.Edit, null, tint = ExcavPalette.Text) },
-                onClick = {
-                    onRename()
-                    onDismiss()
-                }
-            )
-        }
-        DropdownMenuItem(
-            text = { Text("Properties", color = ExcavPalette.Text) },
-            leadingIcon = { Icon(Icons.Default.Info, null, tint = ExcavPalette.Text) },
-            onClick = {
-                onProperties()
-                onDismiss()
-            }
-        )
-        HorizontalDivider(thickness = 0.5.dp, color = ExcavPalette.Line.copy(alpha = 0.5f))
-        DropdownMenuItem(
-            text = { Text("Delete (${selectedVideos.size})", color = ExcavPalette.Error) },
-            leadingIcon = { Icon(Icons.Default.Delete, null, tint = ExcavPalette.Error) },
-            onClick = {
-                onDelete()
-                onDismiss()
-            }
-        )
-    }
+    )
 }
 
 @Composable
@@ -2382,140 +2387,234 @@ fun BatchFolderOptionsMenu(
     onProperties: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val host = LocalInWindowMenuHost.current
-    if (host != null) {
-        val menuKey = "batch_folder_menu"
-        var anchorBounds by remember { mutableStateOf<Rect?>(null) }
+    val currentOnRename by rememberUpdatedState(onRename)
+    val currentOnProperties by rememberUpdatedState(onProperties)
+    val currentOnDelete by rememberUpdatedState(onDelete)
 
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .onGloballyPositioned { coords ->
-                    if (coords.isAttached) {
-                        val b = coords.boundsInWindow()
-                        if (b.width > 0f && b.height > 0f) {
-                            anchorBounds = b
-                            host.updateAnchor(b)
-                        }
-                    }
-                }
-        )
-
-        val currentOnDismiss by rememberUpdatedState(onDismiss)
-        val currentOnRename by rememberUpdatedState(onRename)
-        val currentOnProperties by rememberUpdatedState(onProperties)
-        val currentOnDelete by rememberUpdatedState(onDelete)
-
-        LaunchedEffect(expanded, selectedFolders.size) {
-            if (expanded) {
-                host.show(
-                    key = menuKey,
-                    data = InWindowMenuData(
-                        anchorBounds = anchorBounds ?: Rect.Zero,
-                        onDismiss = { currentOnDismiss() },
-                        content = {
-                            val renameAction = currentOnRename
-                            if (selectedFolders.size == 1 && renameAction != null) {
-                                InWindowMenuItem(
-                                    text = "Rename",
-                                    icon = Icons.Default.Edit,
-                                    onClick = {
-                                        host.dismiss()
-                                        renameAction()
-                                    }
-                                )
-                            }
-                            InWindowMenuItem(
-                                text = "Properties",
-                                icon = Icons.Default.Info,
-                                onClick = {
-                                    host.dismiss()
-                                    currentOnProperties()
-                                }
-                            )
-                            InWindowMenuDivider()
-                            InWindowMenuItem(
-                                text = "Delete (${selectedFolders.size})",
-                                icon = Icons.Default.Delete,
-                                isDestructive = true,
-                                onClick = {
-                                    host.dismiss()
-                                    currentOnDelete()
-                                }
-                            )
-                        }
-                    )
-                )
-            } else {
-                host.dismissIfKey(menuKey)
-            }
-        }
-
-        DisposableEffect(Unit) {
-            onDispose {
-                host.dismissIfKey(menuKey)
-            }
-        }
-        return
-    }
-
-    val menuShape = RoundedCornerShape(14.dp)
-    DropdownMenu(
+    BatchOptionsMenuContainer(
+        menuKey = "batch_folder_menu",
         expanded = expanded,
-        onDismissRequest = onDismiss,
-        offset = DpOffset(x = 0.dp, y = 0.dp),
-        shape = menuShape,
-        containerColor = Color.Transparent,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-        border = null,
-        modifier = Modifier.glassMenu(shape = menuShape)
-    ) {
-        // If multiple folders selected, remove rename option
-        if (selectedFolders.size == 1 && onRename != null) {
-            DropdownMenuItem(
-                text = { Text("Rename", color = ExcavPalette.Text) },
-                leadingIcon = { Icon(Icons.Default.Edit, null, tint = ExcavPalette.Text) },
+        selectionCount = selectedFolders.size,
+        onDismiss = onDismiss,
+        inWindowContent = { dismiss ->
+            val renameAction = currentOnRename
+            if (selectedFolders.size == 1 && renameAction != null) {
+                InWindowMenuItem(
+                    text = "Rename",
+                    icon = Icons.Default.Edit,
+                    onClick = {
+                        dismiss()
+                        renameAction()
+                    }
+                )
+            }
+            InWindowMenuItem(
+                text = "Properties",
+                icon = Icons.Default.Info,
                 onClick = {
-                    onRename()
+                    dismiss()
+                    currentOnProperties()
+                }
+            )
+            InWindowMenuDivider()
+            InWindowMenuItem(
+                text = formatDeleteMenuText(selectedFolders.size),
+                icon = Icons.Default.Delete,
+                isDestructive = true,
+                onClick = {
+                    dismiss()
+                    currentOnDelete()
+                }
+            )
+        },
+        dropdownContent = {
+            if (selectedFolders.size == 1 && onRename != null) {
+                DropdownMenuItem(
+                    text = { Text("Rename", color = ExcavPalette.Text) },
+                    leadingIcon = { Icon(Icons.Default.Edit, null, tint = ExcavPalette.Text) },
+                    onClick = {
+                        onRename()
+                        onDismiss()
+                    }
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("Properties", color = ExcavPalette.Text) },
+                leadingIcon = { Icon(Icons.Default.Info, null, tint = ExcavPalette.Text) },
+                onClick = {
+                    onProperties()
+                    onDismiss()
+                }
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = ExcavPalette.Line.copy(alpha = 0.5f))
+            DropdownMenuItem(
+                text = { Text(formatDeleteMenuText(selectedFolders.size), color = ExcavPalette.Error) },
+                leadingIcon = { Icon(Icons.Default.Delete, null, tint = ExcavPalette.Error) },
+                onClick = {
+                    onDelete()
                     onDismiss()
                 }
             )
         }
-        DropdownMenuItem(
-            text = { Text("Properties", color = ExcavPalette.Text) },
-            leadingIcon = { Icon(Icons.Default.Info, null, tint = ExcavPalette.Text) },
-            onClick = {
-                onProperties()
-                onDismiss()
+    )
+}
+
+@Composable
+fun BatchDeleteOptionsMenu(
+    expanded: Boolean,
+    selectedCount: Int,
+    onDismiss: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val currentOnDelete by rememberUpdatedState(onDelete)
+
+    BatchOptionsMenuContainer(
+        menuKey = "batch_delete_only_menu",
+        expanded = expanded,
+        selectionCount = selectedCount,
+        onDismiss = onDismiss,
+        inWindowContent = { dismiss ->
+            InWindowMenuItem(
+                text = formatDeleteMenuText(selectedCount),
+                icon = Icons.Default.Delete,
+                isDestructive = true,
+                onClick = {
+                    dismiss()
+                    currentOnDelete()
+                }
+            )
+        },
+        dropdownContent = {
+            DropdownMenuItem(
+                text = { Text(formatDeleteMenuText(selectedCount), color = ExcavPalette.Error) },
+                leadingIcon = { Icon(Icons.Default.Delete, null, tint = ExcavPalette.Error) },
+                onClick = {
+                    onDelete()
+                    onDismiss()
+                }
+            )
+        }
+    )
+}
+
+@Composable
+fun BatchMixedOptionsMenu(
+    expanded: Boolean,
+    totalCount: Int,
+    onDismiss: () -> Unit,
+    onProperties: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val currentOnProperties by rememberUpdatedState(onProperties)
+    val currentOnDelete by rememberUpdatedState(onDelete)
+
+    BatchOptionsMenuContainer(
+        menuKey = "batch_mixed_menu",
+        expanded = expanded,
+        selectionCount = totalCount,
+        onDismiss = onDismiss,
+        inWindowContent = { dismiss ->
+            InWindowMenuItem(
+                text = "Properties",
+                icon = Icons.Default.Info,
+                onClick = {
+                    dismiss()
+                    currentOnProperties()
+                }
+            )
+            InWindowMenuDivider()
+            InWindowMenuItem(
+                text = formatDeleteMenuText(totalCount),
+                icon = Icons.Default.Delete,
+                isDestructive = true,
+                onClick = {
+                    dismiss()
+                    currentOnDelete()
+                }
+            )
+        },
+        dropdownContent = {
+            DropdownMenuItem(
+                text = { Text("Properties", color = ExcavPalette.Text) },
+                leadingIcon = { Icon(Icons.Default.Info, null, tint = ExcavPalette.Text) },
+                onClick = {
+                    onProperties()
+                    onDismiss()
+                }
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = ExcavPalette.Line.copy(alpha = 0.5f))
+            DropdownMenuItem(
+                text = { Text(formatDeleteMenuText(totalCount), color = ExcavPalette.Error) },
+                leadingIcon = { Icon(Icons.Default.Delete, null, tint = ExcavPalette.Error) },
+                onClick = {
+                    onDelete()
+                    onDismiss()
+                }
+            )
+        }
+    )
+}
+
+@Composable
+fun MixedSelectionPropertiesDialog(
+    folders: List<Folder>,
+    videos: List<Video>,
+    onDismiss: () -> Unit
+) {
+    ExcavGlassDialog(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = "Selection Properties",
+                color = ExcavPalette.Text,
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 19.sp
+                ),
+                modifier = Modifier.padding(bottom = 14.dp)
+            )
+
+            val totalSize = folders.sumOf { it.totalSizeBytes } + videos.sumOf { it.sizeBytes }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                PropertyItem(
+                    label = "Selected Folders",
+                    value = "${folders.size} ${if (folders.size == 1) "folder" else "folders"}"
+                )
+                PropertyItem(
+                    label = "Selected Files",
+                    value = "${videos.size} ${if (videos.size == 1) "video" else "videos"}"
+                )
+                if (totalSize > 0) {
+                    PropertyItem(label = "Total Size", value = formatFileSize(totalSize))
+                }
             }
-        )
-        HorizontalDivider(thickness = 0.5.dp, color = ExcavPalette.Line.copy(alpha = 0.5f))
-        DropdownMenuItem(
-            text = { Text("Delete (${selectedFolders.size})", color = ExcavPalette.Error) },
-            leadingIcon = { Icon(Icons.Default.Delete, null, tint = ExcavPalette.Error) },
-            onClick = {
-                onDelete()
-                onDismiss()
+
+            Spacer(Modifier.height(18.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                LiquidGlassButton(
+                    onClick = onDismiss,
+                    isPrimary = true
+                ) {
+                    Text("Close", color = Color.White, fontWeight = FontWeight.Bold)
+                }
             }
-        )
+        }
     }
 }
 
 @Composable
 fun MultiVideoPropertiesDialog(videos: List<Video>, onDismiss: () -> Unit) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        AnimatedDialogContainer(
-            modifier = Modifier
-                .fillMaxWidth(0.90f)
-                .wrapContentHeight()
-                .glassDialogSurface(shape = RoundedCornerShape(22.dp))
-                .padding(22.dp)
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+    ExcavGlassDialog(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = "Selection Properties",
                     color = ExcavPalette.Text,
@@ -2556,24 +2655,13 @@ fun MultiVideoPropertiesDialog(videos: List<Video>, onDismiss: () -> Unit) {
                     }
                 }
             }
-        }
     }
 }
 
 @Composable
 fun FolderPropertiesDialog(folders: List<Folder>, onDismiss: () -> Unit) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        AnimatedDialogContainer(
-            modifier = Modifier
-                .fillMaxWidth(0.90f)
-                .wrapContentHeight()
-                .glassDialogSurface(shape = RoundedCornerShape(22.dp))
-                .padding(22.dp)
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+    ExcavGlassDialog(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = if (folders.size == 1) "Folder Properties" else "Selected Folders Properties",
                     color = ExcavPalette.Text,
@@ -2624,7 +2712,6 @@ fun FolderPropertiesDialog(folders: List<Folder>, onDismiss: () -> Unit) {
                     }
                 }
             }
-        }
     }
 }
 
@@ -2635,18 +2722,8 @@ fun BatchDeleteConfirmationDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        AnimatedDialogContainer(
-            modifier = Modifier
-                .fillMaxWidth(0.85f)
-                .wrapContentHeight()
-                .glassDialogSurface(shape = RoundedCornerShape(22.dp))
-                .padding(22.dp)
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+    ExcavGlassDialog(onDismissRequest = onDismiss, widthFraction = 0.85f) {
+        Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = "Are you sure?",
                     color = ExcavPalette.Text,
@@ -2685,7 +2762,6 @@ fun BatchDeleteConfirmationDialog(
                     }
                 }
             }
-        }
     }
 }
 
@@ -2695,20 +2771,9 @@ fun RenameFolderDialog(
     onRename: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var text by remember { mutableStateOf(folder.name) }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        AnimatedDialogContainer(
-            modifier = Modifier
-                .fillMaxWidth(0.90f)
-                .wrapContentHeight()
-                .glassDialogSurface(shape = RoundedCornerShape(22.dp))
-                .padding(22.dp)
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+    ExcavGlassDialog(onDismissRequest = onDismiss) {
+        var text by remember(folder.path, folder.name) { mutableStateOf(folder.name) }
+        Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = "Rename Folder",
                     color = ExcavPalette.Text,
@@ -2761,7 +2826,6 @@ fun RenameFolderDialog(
                     }
                 }
             }
-        }
     }
 }
 
@@ -2771,21 +2835,9 @@ fun RenameVideoDialog(
     onRename: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val hazeState = LocalHazeState.current
-    var name by remember(video.displayName) { mutableStateOf(video.displayName) }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        AnimatedDialogContainer(
-            modifier = Modifier
-                .fillMaxWidth(0.90f)
-                .wrapContentHeight()
-                .glassDialogSurface(shape = RoundedCornerShape(22.dp))
-                .padding(22.dp)
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+    ExcavGlassDialog(onDismissRequest = onDismiss) {
+        var name by remember(video.id, video.displayName) { mutableStateOf(video.displayName) }
+        Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = "Rename Video",
                     color = ExcavPalette.Text,
@@ -2836,7 +2888,6 @@ fun RenameVideoDialog(
                     }
                 }
             }
-        }
     }
 }
 
@@ -2846,19 +2897,8 @@ fun DeleteConfirmDialog(
     onDelete: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val hazeState = LocalHazeState.current
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        AnimatedDialogContainer(
-            modifier = Modifier
-                .fillMaxWidth(0.90f)
-                .wrapContentHeight()
-                .glassDialogSurface(shape = RoundedCornerShape(22.dp))
-                .padding(22.dp)
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+    ExcavGlassDialog(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
@@ -2916,7 +2956,6 @@ fun DeleteConfirmDialog(
                     }
                 }
             }
-        }
     }
 }
 
@@ -3076,34 +3115,41 @@ fun UserMessageHost(message: UserMessage?, onDismiss: () -> Unit) {
         }
     }
 
+    var latestMessage by remember { mutableStateOf(message) }
+    if (message != null) {
+        latestMessage = message
+    }
+
     val reducedMotion = rememberSystemReducedMotion()
     AnimatedVisibility(
         visible = message != null,
         enter = if (reducedMotion) fadeIn(tween(120)) else (slideInVertically(initialOffsetY = { -it }) + fadeIn()),
         exit = if (reducedMotion) fadeOut(tween(120)) else (slideOutVertically(targetOffsetY = { -it }) + fadeOut())
     ) {
-        if (message != null) {
-            val messageShape = remember { RoundedCornerShape(14.dp) }
+        val activeMessage = latestMessage
+        if (activeMessage != null) {
+            val messageShape = remember { RoundedCornerShape(18.dp) }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .lightweightLiquidGlass(shape = messageShape)
+                    .shadow(elevation = 12.dp, shape = messageShape, spotColor = Color.Black.copy(alpha = 0.45f))
+                    .liquidGlass(shape = messageShape)
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = if (message.isError) Icons.Default.ErrorOutline else Icons.Default.CheckCircle,
+                        imageVector = if (activeMessage.isError) Icons.Default.ErrorOutline else Icons.Default.CheckCircle,
                         contentDescription = null,
-                        tint = if (message.isError) ExcavPalette.Error else ExcavPalette.Blue,
+                        tint = if (activeMessage.isError) ExcavPalette.Error else ExcavPalette.Blue,
                         modifier = Modifier.size(22.dp)
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = message.message,
+                        text = activeMessage.message,
                         color = ExcavPalette.Text,
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                         modifier = Modifier.weight(1f)

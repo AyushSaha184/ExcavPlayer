@@ -33,6 +33,7 @@ interface SettingsRepository {
     suspend fun updateHardwareAccelerationMode(mode: String)
     suspend fun updateDialogueBoost(enabled: Boolean)
     suspend fun updateMatchDisplayRefreshRate(enabled: Boolean)
+    suspend fun updateHdrBrightness(enabled: Boolean)
     suspend fun updateLiquidGlassEnabled(enabled: Boolean)
     suspend fun updateRemoveDynamicBlur(enabled: Boolean)
 }
