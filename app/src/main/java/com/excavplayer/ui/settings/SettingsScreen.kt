@@ -256,7 +256,7 @@ fun SettingsScreen(
                 SettingsSwitchRow(
                     icon = SfIcons.AutoAwesome,
                     title = "Liquid Glass",
-                    subtitle = if (glassSupported) "Live refracting glass on bars, menus, and popups" else "Requires Android 12 or newer",
+                    subtitle = if (glassSupported) "Live refracting glass on bars, menus, and popups. Uses more battery" else "Requires Android 12 or newer",
                     checked = isLiquidGlassActive,
                     enabled = glassSupported,
                     onCheckedChange = { vm.setLiquidGlassEnabled(it) }
@@ -265,14 +265,18 @@ fun SettingsScreen(
                 SettingsSwitchRow(
                     icon = Icons.Default.BlurOff,
                     title = "Remove dynamic blur",
-                    subtitle = if (isLiquidGlassActive) {
-                        "Turn off Liquid Glass to enable"
-                    } else {
-                        "Replaces app and player blur with solid surfaces"
-                    },
+                    subtitle = "Remove all type of blurs (For low-end devices)",
                     checked = settings.removeDynamicBlur && !isLiquidGlassActive,
                     enabled = !isLiquidGlassActive,
                     onCheckedChange = { vm.setRemoveDynamicBlur(it) }
+                )
+                SettingsDivider()
+                SettingsSwitchRow(
+                    icon = Icons.Default.MotionPhotosOff,
+                    title = "Remove all animations",
+                    subtitle = "Removes all the animations from the app",
+                    checked = settings.removeAllAnimations,
+                    onCheckedChange = { vm.setRemoveAllAnimations(it) }
                 )
             }
 

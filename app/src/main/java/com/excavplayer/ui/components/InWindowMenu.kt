@@ -2,6 +2,8 @@ package com.excavplayer.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -9,6 +11,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import com.excavplayer.ui.theme.rememberSystemReducedMotion
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -159,18 +162,24 @@ fun InWindowMenuHost(
                 TransformOrigin(pivotFractionX = 0.92f, pivotFractionY = 0.0f)
             }
 
+            val reducedMotion = rememberSystemReducedMotion()
+
             AnimatedVisibility(
                 visible = isVisible,
-                enter = scaleIn(
-                    initialScale = 0.88f,
-                    transformOrigin = transformOrigin,
-                    animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)
-                ) + fadeIn(tween(130)),
-                exit = scaleOut(
-                    targetScale = 0.92f,
-                    transformOrigin = transformOrigin,
-                    animationSpec = tween(90)
-                ) + fadeOut(tween(90)),
+                enter = if (reducedMotion) EnterTransition.None else {
+                    scaleIn(
+                        initialScale = 0.88f,
+                        transformOrigin = transformOrigin,
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)
+                    ) + fadeIn(tween(130))
+                },
+                exit = if (reducedMotion) ExitTransition.None else {
+                    scaleOut(
+                        targetScale = 0.92f,
+                        transformOrigin = transformOrigin,
+                        animationSpec = tween(90)
+                    ) + fadeOut(tween(90))
+                },
                 modifier = Modifier
                     .offset { IntOffset(clampedLeftPx.roundToInt(), topOffsetPx.roundToInt()) }
                     .width(menuWidth)

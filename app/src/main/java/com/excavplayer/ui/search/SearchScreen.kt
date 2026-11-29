@@ -3,11 +3,14 @@ package com.excavplayer.ui.search
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
+import com.excavplayer.ui.theme.rememberSystemReducedMotion
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -71,6 +74,7 @@ fun SearchScreen(
 
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
+    val reducedMotion = rememberSystemReducedMotion()
 
     BackHandler(enabled = isSelectionMode) {
         selectedVideoIds = emptySet()
@@ -174,7 +178,7 @@ fun SearchScreen(
                                 )
                             }
                         },
-                        modifier = Modifier.animateItem()
+                        modifier = if (reducedMotion) Modifier else Modifier.animateItem()
                     )
                 }
             }
@@ -205,7 +209,11 @@ fun SearchScreen(
                 AnimatedContent(
                     targetState = isSelectionMode,
                     transitionSpec = {
-                        fadeIn(tween(160)) togetherWith fadeOut(tween(120))
+                        if (reducedMotion) {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        } else {
+                            fadeIn(tween(160)) togetherWith fadeOut(tween(120))
+                        }
                     },
                     label = "search_header_mode",
                     modifier = Modifier.weight(1f)
@@ -296,8 +304,8 @@ fun SearchScreen(
                 }
                 AnimatedVisibility(
                     visible = isSelectionMode,
-                    enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.95f),
-                    exit = fadeOut(tween(140))
+                    enter = if (reducedMotion) EnterTransition.None else (fadeIn(tween(180)) + scaleIn(initialScale = 0.95f)),
+                    exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(140))
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Spacer(Modifier.width(8.dp))

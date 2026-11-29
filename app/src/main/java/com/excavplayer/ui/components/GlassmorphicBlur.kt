@@ -46,13 +46,17 @@ import dev.chrisbanes.haze.blur.materials.CupertinoMaterials
 import androidx.compose.animation.core.EaseInOut
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
+import com.excavplayer.ui.theme.rememberSystemReducedMotion
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.graphicsLayer
 
@@ -145,11 +149,16 @@ fun GlassmorphicHeaderActions(
     dropdownMenu: (@Composable () -> Unit)? = null
 ) {
     val buttonShape = remember { CircleShape }
+    val reducedMotion = rememberSystemReducedMotion()
     AnimatedContent(
         targetState = isSelectionMode,
         transitionSpec = {
-            (fadeIn(tween(180)) + scaleIn(initialScale = 0.95f))
-                .togetherWith(fadeOut(tween(140)))
+            if (reducedMotion) {
+                EnterTransition.None togetherWith ExitTransition.None
+            } else {
+                (fadeIn(tween(180)) + scaleIn(initialScale = 0.95f))
+                    .togetherWith(fadeOut(tween(140)))
+            }
         },
         label = "header_actions_mode"
     ) { inSelection ->
@@ -303,9 +312,10 @@ fun ProgressiveHeaderContainer(
     content: @Composable () -> Unit
 ) {
     val removeDynamicBlur = LocalRemoveDynamicBlur.current
+    val reducedMotion = rememberSystemReducedMotion()
     val blurAlpha by animateFloatAsState(
         targetValue = if (isScrolled) 1f else 0f,
-        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        animationSpec = if (reducedMotion) snap() else tween(220, easing = FastOutSlowInEasing),
         label = "header_blur_alpha"
     )
 
@@ -357,9 +367,10 @@ fun ProgressiveHeaderBlur(
     containerColor: Color = Color.Black.copy(alpha = 0.3f)
 ) {
     val removeDynamicBlur = LocalRemoveDynamicBlur.current
+    val reducedMotion = rememberSystemReducedMotion()
     val blurAlpha by animateFloatAsState(
         targetValue = if (isScrolled) 1f else 0f,
-        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        animationSpec = if (reducedMotion) snap() else tween(220, easing = FastOutSlowInEasing),
         label = "scrim_blur_alpha"
     )
 

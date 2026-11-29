@@ -13,6 +13,7 @@ import androidx.media3.extractor.metadata.vorbis.VorbisComment
 import com.excavplayer.core.logging.AppLogger
 import com.excavplayer.domain.model.ChapterType
 import com.excavplayer.domain.model.MediaChapter
+import com.excavplayer.player.chapters.ByteArraySeekableSource
 import com.excavplayer.player.chapters.ChapterExtractor
 import com.excavplayer.player.chapters.RawChapter
 import io.mockk.mockk
@@ -21,7 +22,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets
 
 class ChapterExtractorTest {
 
@@ -266,5 +270,272 @@ class ChapterExtractorTest {
         assertEquals("Main Content", chapters[1].title)
         assertEquals(90_000L, chapters[1].startTimeMs)
         assertEquals(180_000L, chapters[1].endTimeMs)
+    }
+
+    @Test
+    fun testExtractMkvChaptersWithSeekHeadAndTrailingChapters() {
+        val atom0 = ebmlElement(
+            0xB6L,
+            concat(
+                ebmlElement(0x91L, ByteArray(0)), // 0-byte UInt -> timestamp 0
+                ebmlElement(0x80L, ebmlElement(0x85L, "Intro".toByteArray(StandardCharsets.UTF_8)))
+            )
+        )
+        val atom1 = ebmlElement(
+            0xB6L,
+            concat(
+                ebmlElement(0x91L, uIntBytes(60_000_000_000L)), // 60s in ns
+                ebmlElement(0x80L, ebmlElement(0x85L, "Main Story".toByteArray(StandardCharsets.UTF_8)))
+            )
+        )
+        val edition = ebmlElement(0x45B9L, concat(atom0, atom1))
+        val chaptersElem = ebmlElement(0x1043A770L, edition)
+        val fakeCluster = ebmlElement(0x1F43B675L, ByteArray(256))
+
+        // Construct SeekHead pointing past Cluster to Chapters; measure SeekHead size first
+        val dummySeek = ebmlElement(
+            0x4DBBL,
+            concat(
+                ebmlElement(0x53ABL, byteArrayOf(0x10, 0x43, 0xA7.toByte(), 0x70)),
+                ebmlElement(0x53ACL, uIntBytes(0L, minLen = 4))
+            )
+        )
+        val dummySeekHead = ebmlElement(0x114D9B74L, dummySeek)
+        val chaptersOffsetInSegment = (dummySeekHead.size + fakeCluster.size).toLong()
+        val realSeek = ebmlElement(
+            0x4DBBL,
+            concat(
+                ebmlElement(0x53ABL, byteArrayOf(0x10, 0x43, 0xA7.toByte(), 0x70)),
+                ebmlElement(0x53ACL, uIntBytes(chaptersOffsetInSegment, minLen = 4))
+            )
+        )
+        val realSeekHead = ebmlElement(0x114D9B74L, realSeek)
+
+        val ebmlHeader = ebmlElement(0x1A45DFA3L, byteArrayOf(0x42, 0x86.toByte(), 0x81.toByte(), 0x01))
+        val segment = ebmlElement(0x18538067L, concat(realSeekHead, fakeCluster, chaptersElem))
+        val fileBytes = concat(ebmlHeader, segment)
+
+        val raw = extractor.extractFromSeekable(ByteArraySeekableSource(fileBytes), "movie.mkv")
+        val normalized = extractor.sanitizeAndNormalize(raw, videoDurationMs = 180_000L)
+
+        assertEquals(2, normalized.size)
+        assertEquals("Intro", normalized[0].title)
+        assertEquals(0L, normalized[0].startTimeMs)
+        assertEquals(60_000L, normalized[0].endTimeMs)
+        assertEquals(ChapterType.INTRO, normalized[0].type)
+
+        assertEquals("Main Story", normalized[1].title)
+        assertEquals(60_000L, normalized[1].startTimeMs)
+        assertEquals(180_000L, normalized[1].endTimeMs)
+    }
+
+    @Test
+    fun testExtractMp4NeroChplChapters() {
+        val ch1 = "Prologue".toByteArray(StandardCharsets.UTF_8)
+        val ch2 = "Credits".toByteArray(StandardCharsets.UTF_8)
+        val chplPayload = ByteArrayOutputStream().apply {
+            write(1) // version 1
+            write(byteArrayOf(0, 0, 0)) // flags
+            write(byteArrayOf(0, 0, 0, 0)) // reserved
+            write(2) // chapter count
+            // Chapter 1: 0s
+            write(ByteBuffer.allocate(8).putLong(0L).array())
+            write(ch1.size)
+            write(ch1)
+            // Chapter 2: 90s (in 100ns units = 900_000_000L)
+            write(ByteBuffer.allocate(8).putLong(900_000_000L).array())
+            write(ch2.size)
+            write(ch2)
+        }.toByteArray()
+
+        val ftyp = mp4Box("ftyp", "isom".toByteArray())
+        val mdat = mp4Box("mdat", ByteArray(32))
+        val chpl = mp4Box("chpl", chplPayload)
+        val udta = mp4Box("udta", chpl)
+        val moov = mp4Box("moov", udta)
+        val fileBytes = concat(ftyp, mdat, moov)
+
+        val raw = extractor.extractFromSeekable(ByteArraySeekableSource(fileBytes), "movie.mp4")
+        val normalized = extractor.sanitizeAndNormalize(raw, videoDurationMs = 120_000L)
+
+        assertEquals(2, normalized.size)
+        assertEquals("Prologue", normalized[0].title)
+        assertEquals(0L, normalized[0].startTimeMs)
+        assertEquals(ChapterType.INTRO, normalized[0].type)
+
+        assertEquals("Credits", normalized[1].title)
+        assertEquals(90_000L, normalized[1].startTimeMs)
+        assertEquals(120_000L, normalized[1].endTimeMs)
+        assertEquals(ChapterType.OUTRO, normalized[1].type)
+    }
+
+    @Test
+    fun testExtractMp4QuickTimeChapterTrack() {
+        val s1 = qtTextSample("Chapter One")
+        val s2 = qtTextSample("Ending")
+        val ftyp = mp4Box("ftyp", "mp42".toByteArray())
+        val mdatHeaderOffset = ftyp.size + 8L // offset of s1 inside mdat
+        val mdat = mp4Box("mdat", concat(s1, s2))
+
+        val vidTkhd = fullBox("tkhd", 0, ByteBuffer.allocate(20).putInt(0).putInt(0).putInt(1).array())
+        val chapRef = mp4Box("chap", ByteBuffer.allocate(4).putInt(2).array())
+        val vidTref = mp4Box("tref", chapRef)
+        val vidTrak = mp4Box("trak", concat(vidTkhd, vidTref))
+
+        val chTkhd = fullBox("tkhd", 0, ByteBuffer.allocate(20).putInt(0).putInt(0).putInt(2).array())
+        val mdhd = fullBox("mdhd", 0, ByteBuffer.allocate(16).putInt(0).putInt(0).putInt(1000).putInt(90_000).array())
+        val stts = fullBox(
+            "stts", 0,
+            ByteBuffer.allocate(20).putInt(2).putInt(1).putInt(45_000).putInt(1).putInt(45_000).array()
+        )
+        val stsz = fullBox(
+            "stsz", 0,
+            ByteBuffer.allocate(16).putInt(0).putInt(2).putInt(s1.size).putInt(s2.size).array()
+        )
+        val stsc = fullBox(
+            "stsc", 0,
+            ByteBuffer.allocate(16).putInt(1).putInt(1).putInt(2).putInt(1).array()
+        )
+        val stco = fullBox(
+            "stco", 0,
+            ByteBuffer.allocate(8).putInt(1).putInt(mdatHeaderOffset.toInt()).array()
+        )
+        val stbl = mp4Box("stbl", concat(stts, stsz, stsc, stco))
+        val minf = mp4Box("minf", stbl)
+        val mdia = mp4Box("mdia", concat(mdhd, minf))
+        val chTrak = mp4Box("trak", concat(chTkhd, mdia))
+
+        val moov = mp4Box("moov", concat(vidTrak, chTrak))
+        val fileBytes = concat(ftyp, mdat, moov)
+
+        val raw = extractor.extractFromSeekable(ByteArraySeekableSource(fileBytes), "apple.m4v")
+        val normalized = extractor.sanitizeAndNormalize(raw, videoDurationMs = 90_000L)
+
+        assertEquals(2, normalized.size)
+        assertEquals("Chapter One", normalized[0].title)
+        assertEquals(0L, normalized[0].startTimeMs)
+        assertEquals(45_000L, normalized[0].endTimeMs)
+        assertEquals("Ending", normalized[1].title)
+        assertEquals(45_000L, normalized[1].startTimeMs)
+        assertEquals(90_000L, normalized[1].endTimeMs)
+        assertEquals(ChapterType.OUTRO, normalized[1].type)
+    }
+
+    @Test
+    fun testExtractMkvChaptersViaChainedSeekHead() {
+        val atom0 = ebmlElement(
+            0xB6L,
+            concat(
+                ebmlElement(0x91L, ByteArray(0)),
+                ebmlElement(0x80L, ebmlElement(0x85L, "Part 1".toByteArray(StandardCharsets.UTF_8)))
+            )
+        )
+        val edition = ebmlElement(0x45B9L, atom0)
+        val chaptersElem = ebmlElement(0x1043A770L, edition)
+        val fakeCluster = ebmlElement(0x1F43B675L, ByteArray(128))
+
+        val dummySeek1 = ebmlElement(
+            0x4DBBL,
+            concat(
+                ebmlElement(0x53ABL, byteArrayOf(0x11, 0x4D, 0x9B.toByte(), 0x74)),
+                ebmlElement(0x53ACL, uIntBytes(0L, minLen = 4))
+            )
+        )
+        val dummySeekHead1 = ebmlElement(0x114D9B74L, dummySeek1)
+
+        val seek2PosInSeg = (dummySeekHead1.size + fakeCluster.size + chaptersElem.size).toLong()
+        val seek1 = ebmlElement(
+            0x4DBBL,
+            concat(
+                ebmlElement(0x53ABL, byteArrayOf(0x11, 0x4D, 0x9B.toByte(), 0x74)),
+                ebmlElement(0x53ACL, uIntBytes(seek2PosInSeg, minLen = 4))
+            )
+        )
+        val seekHead1 = ebmlElement(0x114D9B74L, seek1)
+
+        val chaptersPosInSeg = (seekHead1.size + fakeCluster.size).toLong()
+        val seek2 = ebmlElement(
+            0x4DBBL,
+            concat(
+                ebmlElement(0x53ABL, byteArrayOf(0x10, 0x43, 0xA7.toByte(), 0x70)),
+                ebmlElement(0x53ACL, uIntBytes(chaptersPosInSeg, minLen = 4))
+            )
+        )
+        val seekHead2 = ebmlElement(0x114D9B74L, seek2)
+
+        val ebmlHeader = ebmlElement(0x1A45DFA3L, byteArrayOf(0x42, 0x86.toByte(), 0x81.toByte(), 0x01))
+        val segment = ebmlElement(0x18538067L, concat(seekHead1, fakeCluster, chaptersElem, seekHead2))
+        val raw = extractor.extractFromSeekable(ByteArraySeekableSource(concat(ebmlHeader, segment)), "chained.mkv")
+        val normalized = extractor.sanitizeAndNormalize(raw, videoDurationMs = 120_000L)
+
+        assertEquals(1, normalized.size)
+        assertEquals("Part 1", normalized[0].title)
+        assertEquals(0L, normalized[0].startTimeMs)
+        assertEquals(120_000L, normalized[0].endTimeMs)
+    }
+
+    private fun qtTextSample(title: String): ByteArray {
+        val utf8 = title.toByteArray(StandardCharsets.UTF_8)
+        return ByteBuffer.allocate(2 + utf8.size).putShort(utf8.size.toShort()).put(utf8).array()
+    }
+
+    private fun fullBox(type: String, version: Int, body: ByteArray): ByteArray {
+        val header = byteArrayOf(version.toByte(), 0, 0, 0)
+        return mp4Box(type, concat(header, body))
+    }
+
+    private fun mp4Box(type: String, payload: ByteArray): ByteArray {
+        val totalSize = 8 + payload.size
+        return ByteBuffer.allocate(totalSize)
+            .putInt(totalSize)
+            .put(type.toByteArray(StandardCharsets.ISO_8859_1))
+            .put(payload)
+            .array()
+    }
+
+    private fun ebmlElement(id: Long, payload: ByteArray): ByteArray {
+        val idBytes = rawIdBytes(id)
+        val sizeBytes = encodeEbmlVintSize(payload.size.toLong())
+        return concat(idBytes, sizeBytes, payload)
+    }
+
+    private fun rawIdBytes(id: Long): ByteArray {
+        val list = mutableListOf<Byte>()
+        var temp = id
+        while (temp > 0L) {
+            list.add(0, (temp and 0xFFL).toByte())
+            temp = temp ushr 8
+        }
+        return list.toByteArray()
+    }
+
+    private fun encodeEbmlVintSize(size: Long): ByteArray {
+        return when {
+            size < 0x7FL -> byteArrayOf((0x80L or size).toByte())
+            size < 0x3FFFL -> byteArrayOf((0x40L or (size ushr 8)).toByte(), (size and 0xFFL).toByte())
+            else -> byteArrayOf(
+                (0x10L or (size ushr 24)).toByte(),
+                ((size ushr 16) and 0xFFL).toByte(),
+                ((size ushr 8) and 0xFFL).toByte(),
+                (size and 0xFFL).toByte()
+            )
+        }
+    }
+
+    private fun uIntBytes(value: Long, minLen: Int = 1): ByteArray {
+        val raw = mutableListOf<Byte>()
+        var v = value
+        do {
+            raw.add(0, (v and 0xFFL).toByte())
+            v = v ushr 8
+        } while (v > 0L)
+        while (raw.size < minLen) raw.add(0, 0)
+        return raw.toByteArray()
+    }
+
+    private fun concat(vararg arrays: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        arrays.forEach { out.write(it) }
+        return out.toByteArray()
     }
 }

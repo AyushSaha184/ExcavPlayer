@@ -229,6 +229,7 @@ class MainActivity : ComponentActivity() {
                 androidx.compose.runtime.CompositionLocalProvider(
                     LocalLiquidGlassEnabled provides isGlass,
                     com.excavplayer.ui.components.LocalRemoveDynamicBlur provides removeDynamicBlur,
+                    com.excavplayer.ui.theme.LocalRemoveAllAnimations provides settings.removeAllAnimations,
                     LocalAppBackdrop provides appBackdrop,
                     com.excavplayer.ui.components.LocalThumbnailLoader provides thumbnailLoader,
                     com.excavplayer.ui.components.LocalSeekPreviewLoader provides seekPreviewLoader

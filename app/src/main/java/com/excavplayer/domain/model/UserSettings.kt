@@ -30,7 +30,8 @@ data class UserSettings(
     val matchDisplayRefreshRate: Boolean = false,
     val hdrBrightnessEnabled: Boolean = false,
     val liquidGlassEnabled: Boolean = true,
-    val removeDynamicBlur: Boolean = false) {
+    val removeDynamicBlur: Boolean = false,
+    val removeAllAnimations: Boolean = false) {
     val seekDurationSeconds: Int
         get() = doubleTapSeekSeconds
 

@@ -2,7 +2,9 @@ package com.excavplayer.ui.components
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import com.excavplayer.ui.theme.rememberSystemReducedMotion
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -48,16 +50,17 @@ fun IosSwitch(
     @Suppress("UNUSED_PARAMETER") colors: SwitchColors? = null,
 ) {
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val reducedMotion = rememberSystemReducedMotion()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val position by animateFloatAsState(
         targetValue = if (checked) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = 700f),
+        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.78f, stiffness = 700f),
         label = "iosSwitchThumb",
     )
     val stretch by animateFloatAsState(
-        targetValue = if (pressed) 1.18f else 1f,
-        animationSpec = spring(dampingRatio = 0.7f, stiffness = 900f),
+        targetValue = if (pressed && !reducedMotion) 1.18f else 1f,
+        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.7f, stiffness = 900f),
         label = "iosSwitchStretch",
     )
     val track by animateColorAsState(
@@ -66,6 +69,7 @@ fun IosSwitch(
             checked -> Color(0xFF34C759)
             else -> Color(0xFF8E8E93).copy(alpha = if (dark) 0.36f else 0.22f)
         },
+        animationSpec = if (reducedMotion) snap() else spring(),
         label = "iosSwitchTrack",
     )
     val ltr = LocalLayoutDirection.current == LayoutDirection.Ltr

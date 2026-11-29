@@ -3,9 +3,12 @@ package com.excavplayer.data.database.di
 import android.content.Context
 import com.excavplayer.data.database.ExcavDatabase
 import com.excavplayer.data.database.dao.EqualizerPreferenceDao
+import com.excavplayer.data.database.dao.ImdbTitleCacheDao
 import com.excavplayer.data.database.dao.MediaSourceDao
+import com.excavplayer.data.database.dao.OnlineSubtitleCacheDao
 import com.excavplayer.data.database.dao.PlaybackDao
 import com.excavplayer.data.database.dao.SubtitlePreferenceDao
+import com.excavplayer.data.database.dao.VideoChapterCacheDao
 import com.excavplayer.data.database.dao.VideoDao
 import dagger.Module
 import dagger.Provides
@@ -38,4 +41,13 @@ object DatabaseModule {
 
     @Provides
     fun provideEqualizerPreferenceDao(database: ExcavDatabase): EqualizerPreferenceDao = database.equalizerPreferenceDao()
+
+    @Provides
+    fun provideOnlineSubtitleCacheDao(database: ExcavDatabase): OnlineSubtitleCacheDao = database.onlineSubtitleCacheDao()
+
+    @Provides
+    fun provideVideoChapterCacheDao(database: ExcavDatabase): VideoChapterCacheDao = database.videoChapterCacheDao()
+
+    @Provides
+    fun provideImdbTitleCacheDao(database: ExcavDatabase): ImdbTitleCacheDao = database.imdbTitleCacheDao()
 }

@@ -18,6 +18,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -32,6 +33,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -83,6 +85,7 @@ import com.excavplayer.domain.model.EqualizerState
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -758,12 +761,13 @@ fun PlayerScreen(
         val seekChevronSize = if (isVeryCompact) 18.dp else if (isCompact) 22.dp else 28.dp
         val seekFontSize = if (isVeryCompact) 10.sp else if (isCompact) 12.sp else 14.sp
         val seekPaddingH = if (isVeryCompact) 16.dp else if (isCompact) 28.dp else 44.dp
+        val reducedMotion = rememberSystemReducedMotion()
 
         key(doubleTapSeekSide) {
             AnimatedVisibility(
                 visible = doubleTapSeekSide != null,
-                enter = fadeIn(tween(140, easing = ExcavEaseOut)) + scaleIn(initialScale = 0.92f, animationSpec = tween(140, easing = ExcavEaseOut)),
-                exit = fadeOut(tween(140, easing = ExcavEaseOut)),
+                enter = if (reducedMotion) EnterTransition.None else (fadeIn(tween(140, easing = ExcavEaseOut)) + scaleIn(initialScale = 0.92f, animationSpec = tween(140, easing = ExcavEaseOut))),
+                exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(140, easing = ExcavEaseOut)),
                 modifier = Modifier
                     .align(if (doubleTapSeekSide == DoubleTapSide.LEFT) Alignment.CenterStart else Alignment.CenterEnd)
                     .padding(horizontal = seekPaddingH)
@@ -818,7 +822,7 @@ fun PlayerScreen(
 
         AnimatedVisibility(
             visible = gestureHudText != null,
-            enter = scaleIn(initialScale = 0.88f, animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium)) + fadeIn(tween(120)),
+            enter = if (reducedMotion) EnterTransition.None else (scaleIn(initialScale = 0.88f, animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium)) + fadeIn(tween(120))),
             exit = ExitTransition.None,
             modifier = Modifier.align(Alignment.Center)
         ) {
@@ -879,10 +883,6 @@ fun PlayerScreen(
             playbackPositionFlow = vm.player.playbackPosition,
             isCompact = isCompact || isVeryCompact,
             onSeekTo = { vm.player.seekTo(it) },
-            onHud = { text, icon ->
-                gestureHudText = text
-                gestureHudIcon = icon
-            },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .windowInsetsPadding(WindowInsets.safeDrawing)
@@ -988,8 +988,8 @@ fun PlayerScreen(
                     .align(Alignment.BottomStart)
                     .windowInsetsPadding(WindowInsets.safeDrawing)
                     .padding(horizontal = lockPadH, vertical = lockPadV),
-                enter = fadeIn(tween(durationMillis = 90, easing = ExcavEaseOut)),
-                exit = fadeOut(tween(durationMillis = 160, easing = ExcavEaseOut))
+                enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(durationMillis = 90, easing = ExcavEaseOut)),
+                exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(durationMillis = 160, easing = ExcavEaseOut))
             ) {
                 CompositionLocalProvider(
                     LocalRippleConfiguration provides null,
@@ -1017,8 +1017,8 @@ fun PlayerScreen(
             // Main Controls Overlay
             AnimatedVisibility(
                 visible = controlsVisible,
-                enter = fadeIn(tween(durationMillis = 90, easing = ExcavEaseOut)),
-                exit = fadeOut(tween(durationMillis = 160, easing = ExcavEaseOut))
+                enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(durationMillis = 90, easing = ExcavEaseOut)),
+                exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(durationMillis = 160, easing = ExcavEaseOut))
             ) {
                 Box(
                     modifier = Modifier
@@ -1156,8 +1156,8 @@ fun PlayerScreen(
 
         AnimatedVisibility(
             visible = activeSheet != null && !isPip,
-            enter = fadeIn(animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)),
-            exit = fadeOut(animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing))
+            enter = if (reducedMotion) EnterTransition.None else fadeIn(animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)),
+            exit = if (reducedMotion) ExitTransition.None else fadeOut(animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing))
         ) {
             lastSheet?.let { sheetType ->
                 SheetContainer(
@@ -1270,6 +1270,8 @@ private fun PlayerControlsOverlay(
             val outerPaddingH = (14.dp * dynamicScale).coerceIn(6.dp, 24.dp)
             val outerPaddingV = (10.dp * dynamicScale).coerceIn(4.dp, 18.dp)
 
+            val reducedMotion = rememberSystemReducedMotion()
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1308,7 +1310,8 @@ private fun PlayerControlsOverlay(
                             fontSize = titleFontSize
                         ),
                         maxLines = 1,
-                        modifier = Modifier.basicMarquee()
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = if (reducedMotion) Modifier else Modifier.basicMarquee()
                     )
                 }
 
@@ -1438,7 +1441,7 @@ private fun PlayerControlsOverlay(
             // Center Transport Controls - Vertically and Horizontally Centered in Screen (Separated Buttons)
             val playPauseScale by animateFloatAsState(
                 targetValue = if (state.playback.isPlaying) 1f else 0.92f,
-                animationSpec = spring(
+                animationSpec = if (reducedMotion) snap() else spring(
                     dampingRatio = Spring.DampingRatioMediumBouncy,
                     stiffness = Spring.StiffnessMediumLow
                 ),
@@ -1447,14 +1450,18 @@ private fun PlayerControlsOverlay(
 
             AnimatedVisibility(
                 visible = !isSwipeGestureActive && !isSheetOpen,
-                enter = fadeIn(tween(140, easing = ExcavEaseOut)) + scaleIn(
-                    initialScale = 0.92f,
-                    animationSpec = tween(140, easing = ExcavEaseOut)
-                ),
-                exit = fadeOut(tween(100, easing = ExcavEaseOut)) + scaleOut(
-                    targetScale = 0.92f,
-                    animationSpec = tween(100, easing = ExcavEaseOut)
-                ),
+                enter = if (reducedMotion) EnterTransition.None else {
+                    fadeIn(tween(140, easing = ExcavEaseOut)) + scaleIn(
+                        initialScale = 0.92f,
+                        animationSpec = tween(140, easing = ExcavEaseOut)
+                    )
+                },
+                exit = if (reducedMotion) ExitTransition.None else {
+                    fadeOut(tween(100, easing = ExcavEaseOut)) + scaleOut(
+                        targetScale = 0.92f,
+                        animationSpec = tween(100, easing = ExcavEaseOut)
+                    )
+                },
                 modifier = Modifier.align(Alignment.Center)
             ) {
                 Row(
@@ -1497,8 +1504,12 @@ private fun PlayerControlsOverlay(
                         AnimatedContent(
                             targetState = state.playback.isPlaying,
                             transitionSpec = {
-                                (fadeIn(tween(160)) + scaleIn(initialScale = 0.82f))
-                                    .togetherWith(fadeOut(tween(120)) + scaleOut(targetScale = 0.82f))
+                                if (reducedMotion) {
+                                    EnterTransition.None togetherWith ExitTransition.None
+                                } else {
+                                    (fadeIn(tween(160)) + scaleIn(initialScale = 0.82f))
+                                        .togetherWith(fadeOut(tween(120)) + scaleOut(targetScale = 0.82f))
+                                }
                             },
                             label = "play_pause_icon"
                         ) { isPlaying ->
@@ -1621,12 +1632,16 @@ private fun PlayerControlsOverlay(
                             AnimatedContent(
                                 targetState = orientationIndex,
                                 transitionSpec = {
-                                    (fadeIn(animationSpec = tween(160, easing = ExcavEaseOut)) +
-                                     scaleIn(initialScale = 0.92f, animationSpec = tween(160, easing = ExcavEaseOut)))
-                                    .togetherWith(
-                                        fadeOut(animationSpec = tween(140, easing = ExcavEaseOut)) +
-                                        scaleOut(targetScale = 0.96f, animationSpec = tween(140, easing = ExcavEaseOut))
-                                    )
+                                    if (reducedMotion) {
+                                        EnterTransition.None togetherWith ExitTransition.None
+                                    } else {
+                                        (fadeIn(animationSpec = tween(160, easing = ExcavEaseOut)) +
+                                         scaleIn(initialScale = 0.92f, animationSpec = tween(160, easing = ExcavEaseOut)))
+                                        .togetherWith(
+                                            fadeOut(animationSpec = tween(140, easing = ExcavEaseOut)) +
+                                            scaleOut(targetScale = 0.96f, animationSpec = tween(140, easing = ExcavEaseOut))
+                                        )
+                                    }
                                 },
                                 label = "OrientationIconAnimation"
                             ) { targetIndex ->
@@ -1819,7 +1834,7 @@ private fun SheetContainer(
         AnimatedVisibility(
             visible = isOpen,
             enter = if (reducedMotion) {
-                fadeIn(tween(durationMillis = 120))
+                EnterTransition.None
             } else {
                 scaleIn(
                     initialScale = 0.92f,
@@ -1831,7 +1846,7 @@ private fun SheetContainer(
                 ) + fadeIn(animationSpec = tween(durationMillis = 140, easing = ExcavEaseOut))
             },
             exit = if (reducedMotion) {
-                fadeOut(tween(durationMillis = 100))
+                ExitTransition.None
             } else {
                 scaleOut(
                     targetScale = 0.96f,
@@ -1869,7 +1884,9 @@ private fun SheetContainer(
                 AnimatedContent(
                     targetState = sheet,
                     transitionSpec = {
-                        if (targetState == PlayerSheet.EQUALIZER || targetState == PlayerSheet.SUBTITLE_CUSTOMIZATION) {
+                        if (reducedMotion) {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        } else if (targetState == PlayerSheet.EQUALIZER || targetState == PlayerSheet.SUBTITLE_CUSTOMIZATION) {
                             (slideInHorizontally { it / 3 } + fadeIn(animationSpec = tween(180)))
                                 .togetherWith(slideOutHorizontally { -it / 3 } + fadeOut(animationSpec = tween(140)))
                         } else {
@@ -1984,7 +2001,8 @@ private fun ChaptersSheet(
                 ) {
                     SleekRadioButton(
                         selected = isCurrent,
-                        onClick = { onSelectChapter(chapter) }
+                        onClick = { onSelectChapter(chapter) },
+                        unselectedBorderColor = Color(0xFF6C6C72)
                     )
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
@@ -2016,7 +2034,7 @@ private fun ChaptersSheet(
 }
 
 // -----------------------------------------------------------------------------------------
-// Subtitles Sheet (Track Selection & Subtitle Delay)
+// Subtitles Sheet (Tracks & Online Subtitle Search)
 // -----------------------------------------------------------------------------------------
 @Composable
 private fun SubtitleSheet(
@@ -2027,12 +2045,22 @@ private fun SubtitleSheet(
     onPickSubtitle: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    val onlineState by vm.onlineSubtitleState.collectAsStateWithLifecycle()
+    val reducedMotion = rememberSystemReducedMotion()
+
+    LaunchedEffect(selectedTab, state.currentVideo?.id) {
+        if (selectedTab == 1) {
+            state.currentVideo?.let { vm.prepareOnlineSubtitleForVideo(it) }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 14.dp)
     ) {
-        // Header with Title and Customization Button
+        // Header with Title + Style button on left, Tracks / Online Sub toggle pill top-right
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2040,14 +2068,18 @@ private fun SubtitleSheet(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
                 Text(
                     text = "Subtitles",
                     color = ExcavPalette.Text,
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.Bold,
                         fontSize = 16.sp
-                    )
+                    ),
+                    maxLines = 1
                 )
                 Spacer(Modifier.width(6.dp))
                 IconButton(
@@ -2062,8 +2094,62 @@ private fun SubtitleSheet(
                     )
                 }
             }
+
+            Spacer(Modifier.width(8.dp))
+
+            SegmentedAnimatedPillBar(
+                options = listOf("Tracks", "Online Sub"),
+                selectedIndex = selectedTab,
+                onSelectIndex = { selectedTab = it },
+                compact = true
+            )
         }
 
+        AnimatedContent(
+            targetState = selectedTab,
+            transitionSpec = {
+                if (reducedMotion) {
+                    EnterTransition.None togetherWith ExitTransition.None
+                } else if (targetState > initialState) {
+                    (slideInHorizontally { it / 4 } + fadeIn(tween(180))) togetherWith
+                        (slideOutHorizontally { -it / 4 } + fadeOut(tween(140)))
+                } else {
+                    (slideInHorizontally { -it / 4 } + fadeIn(tween(180))) togetherWith
+                        (slideOutHorizontally { it / 4 } + fadeOut(tween(140)))
+                }
+            },
+            label = "subtitleSheetTab",
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+        ) { tabIndex ->
+            if (tabIndex == 0) {
+                SubtitleTracksTabContent(
+                    state = state,
+                    player = player,
+                    vm = vm,
+                    onPickSubtitle = onPickSubtitle
+                )
+            } else {
+                OnlineSubtitleTabContent(
+                    state = state,
+                    onlineState = onlineState,
+                    vm = vm,
+                    onDownloadedAndApplied = { selectedTab = 0 }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubtitleTracksTabContent(
+    state: PlayerState,
+    player: PlayerController,
+    vm: ExcavViewModel,
+    onPickSubtitle: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         // Subtitle Tracks List
         Column(
             modifier = Modifier
@@ -2098,9 +2184,7 @@ private fun SubtitleSheet(
             }
         }
 
-        // -------------------------------------------------------------------------
         // Subtitle Delay Control (Player Seekbar Style, Range: -5.0s .. +5.0s)
-        // -------------------------------------------------------------------------
         Spacer(Modifier.height(8.dp))
         HorizontalDivider(color = ExcavPalette.Line.copy(alpha = 0.4f), thickness = 0.6.dp)
         Spacer(Modifier.height(10.dp))
@@ -2127,7 +2211,6 @@ private fun SubtitleSheet(
                 .padding(horizontal = 4.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            // Header Row: Label & Value / Reset
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -2179,7 +2262,7 @@ private fun SubtitleSheet(
                     }
                 }
             }
-            // Player seekbar style Slider (-5.0s .. +5.0s)
+
             ExcavSleekSlider(
                 value = sliderValue,
                 onValueChange = { newVal ->
@@ -2213,7 +2296,6 @@ private fun SubtitleSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            // Range markers (-5s, 0s, +5s)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2240,7 +2322,6 @@ private fun SubtitleSheet(
 
         Spacer(Modifier.height(10.dp))
 
-        // Action Row: -0.1s, Add subtitles, +0.1s
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.Center,
@@ -2322,6 +2403,274 @@ private fun SubtitleSheet(
                         fontSize = 11.sp
                     ),
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnlineSubtitleTabContent(
+    state: PlayerState,
+    onlineState: com.excavplayer.ui.OnlineSubtitleUiState,
+    vm: ExcavViewModel,
+    onDownloadedAndApplied: () -> Unit
+) {
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val canSearch = onlineState.query.trim().isNotEmpty() && !onlineState.isSearching
+    val canDownload = onlineState.selectedResultId != null && !onlineState.isDownloading && !onlineState.isSearching
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Search Bar + External Right Search Pill Button
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 38.dp)
+                    .clip(ExcavShapes.Pill)
+                    .background(ExcavPalette.SurfaceCard)
+                    .border(1.dp, ExcavPalette.Line, ExcavShapes.Pill)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = null,
+                    tint = ExcavPalette.TextMuted,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (onlineState.query.isEmpty()) {
+                        Text(
+                            text = "Video title",
+                            color = ExcavPalette.TextMuted,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    BasicTextField(
+                        value = onlineState.query,
+                        onValueChange = vm::updateOnlineSubtitleQuery,
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(
+                            color = ExcavPalette.Text,
+                            fontSize = 12.5.sp
+                        ),
+                        cursorBrush = SolidColor(Color.White),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                if (canSearch) {
+                                    keyboardController?.hide()
+                                    vm.searchOnlineSubtitles(state.currentVideo)
+                                }
+                            }
+                        )
+                    )
+                }
+                if (onlineState.query.isNotEmpty()) {
+                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .clickable { vm.clearOnlineSubtitleQuery() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Clear",
+                            tint = ExcavPalette.TextMuted,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                modifier = Modifier
+                    .clip(ExcavShapes.Pill)
+                    .border(
+                        width = 1.dp,
+                        color = if (canSearch) Color.White else ExcavPalette.Line.copy(alpha = 0.55f),
+                        shape = ExcavShapes.Pill
+                    )
+                    .clickable(enabled = canSearch) {
+                        keyboardController?.hide()
+                        vm.searchOnlineSubtitles(state.currentVideo)
+                    },
+                color = if (canSearch) Color.White else Color(0xFF2C2C2E)
+            ) {
+                Text(
+                    text = "Search",
+                    color = if (canSearch) Color.Black else ExcavPalette.TextMuted.copy(alpha = 0.45f),
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp
+                    ),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                )
+            }
+        }
+
+        // Searched Subtitles Result Box
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .heightIn(min = 120.dp, max = 210.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(ExcavPalette.SurfaceCard)
+                .border(1.dp, ExcavPalette.Line, RoundedCornerShape(14.dp))
+        ) {
+            when {
+                onlineState.isSearching -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(130.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        RoseThreeLoader(size = 28.dp)
+                    }
+                }
+                onlineState.errorMessage != null -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(130.dp)
+                            .padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = onlineState.errorMessage,
+                            color = ExcavPalette.TextMuted,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+                onlineState.results.isNotEmpty() -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(onlineState.results, key = { it.id }) { item ->
+                            val isSelected = onlineState.selectedResultId == item.id
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isSelected) Color.White.copy(alpha = 0.14f) else Color.Transparent)
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (isSelected) Color.White.copy(alpha = 0.35f) else Color.Transparent,
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { vm.toggleOnlineSubtitleSelection(item.id) }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = item.title,
+                                    color = if (isSelected) Color.White else ExcavPalette.Text,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                        fontSize = 12.5.sp
+                                    ),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "${item.provider} · ${item.format.uppercase()}",
+                                    color = if (isSelected) Color.White.copy(alpha = 0.85f) else ExcavPalette.TextMuted,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+                onlineState.hasSearched -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(130.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No English subtitles found",
+                            color = ExcavPalette.TextMuted,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp)
+                        )
+                    }
+                }
+                else -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(130.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Tap Search to find English subtitles",
+                            color = ExcavPalette.TextMuted,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Bottom-Right Outside Download Pill Button (unclickable until 1 result is selected)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            Surface(
+                modifier = Modifier
+                    .clip(ExcavShapes.Pill)
+                    .border(
+                        width = 1.dp,
+                        color = if (canDownload) Color.White else ExcavPalette.Line.copy(alpha = 0.45f),
+                        shape = ExcavShapes.Pill
+                    )
+                    .clickable(enabled = canDownload) {
+                        vm.downloadSelectedOnlineSubtitle(state.currentVideo) {
+                            onDownloadedAndApplied()
+                        }
+                    },
+                color = if (canDownload) Color.White else Color(0xFF2C2C2E)
+            ) {
+                Text(
+                    text = if (onlineState.isDownloading) "Downloading..." else "Download",
+                    color = when {
+                        canDownload -> Color.Black
+                        onlineState.isDownloading -> Color.White
+                        else -> ExcavPalette.TextMuted.copy(alpha = 0.45f)
+                    },
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp
+                    ),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                 )
             }
         }
@@ -2498,7 +2847,6 @@ fun FloatingSkipChapterPill(
     playbackPositionFlow: StateFlow<PlaybackPosition>,
     isCompact: Boolean = false,
     onSeekTo: (Long) -> Unit,
-    onHud: (String, ImageVector) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val posState by playbackPositionFlow.collectAsStateWithLifecycle()
@@ -2507,17 +2855,22 @@ fun FloatingSkipChapterPill(
         chapters.find { curPos >= it.startTimeMs && curPos < it.endTimeMs }
     }
     val isSkippableChapter = activeChapter?.let { it.type == ChapterType.INTRO || it.type == ChapterType.OUTRO || it.type == ChapterType.RECAP } == true
+    val reducedMotion = rememberSystemReducedMotion()
 
     AnimatedVisibility(
         visible = isSkippableChapter,
-        enter = slideInHorizontally(
-            initialOffsetX = { it },
-            animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow)
-        ) + fadeIn(tween(200)),
-        exit = slideOutHorizontally(
-            targetOffsetX = { it },
-            animationSpec = tween(180)
-        ) + fadeOut(tween(150)),
+        enter = if (reducedMotion) EnterTransition.None else {
+            slideInHorizontally(
+                initialOffsetX = { it },
+                animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow)
+            ) + fadeIn(tween(200))
+        },
+        exit = if (reducedMotion) ExitTransition.None else {
+            slideOutHorizontally(
+                targetOffsetX = { it },
+                animationSpec = tween(180)
+            ) + fadeOut(tween(150))
+        },
         modifier = modifier
     ) {
         activeChapter?.let { chapter ->
@@ -2533,7 +2886,6 @@ fun FloatingSkipChapterPill(
                     .playerGlass(RoundedCornerShape(32.dp))
                     .clickable {
                         onSeekTo(chapter.endTimeMs)
-                        onHud(skipLabel, Icons.Default.FastForward)
                     }
                     .padding(
                         horizontal = if (isCompact) 12.dp else 16.dp,
@@ -2606,16 +2958,22 @@ fun FloatingNextEpisodePill(
         else -> 24.dp
     }
 
+    val reducedMotion = rememberSystemReducedMotion()
+
     AnimatedVisibility(
         visible = isVisible,
-        enter = slideInHorizontally(
-            initialOffsetX = { it },
-            animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow)
-        ) + fadeIn(tween(200)),
-        exit = slideOutHorizontally(
-            targetOffsetX = { it },
-            animationSpec = tween(180)
-        ) + fadeOut(tween(150)),
+        enter = if (reducedMotion) EnterTransition.None else {
+            slideInHorizontally(
+                initialOffsetX = { it },
+                animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow)
+            ) + fadeIn(tween(200))
+        },
+        exit = if (reducedMotion) ExitTransition.None else {
+            slideOutHorizontally(
+                targetOffsetX = { it },
+                animationSpec = tween(180)
+            ) + fadeOut(tween(150))
+        },
         modifier = modifier
             .padding(bottom = if (isOutro) outroPad else normalPad, end = endPad)
     ) {
@@ -2703,10 +3061,12 @@ fun SeekbarPreviewPopup(
         }
     }
 
+    val reducedMotion = rememberSystemReducedMotion()
+
     AnimatedVisibility(
         visible = scrubState != null && durationMs > 0L,
-        enter = fadeIn(tween(100)) + scaleIn(initialScale = 0.88f, animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium)),
-        exit = fadeOut(tween(100)) + scaleOut(targetScale = 0.88f, animationSpec = tween(100)),
+        enter = if (reducedMotion) EnterTransition.None else (fadeIn(tween(100)) + scaleIn(initialScale = 0.88f, animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium))),
+        exit = if (reducedMotion) ExitTransition.None else (fadeOut(tween(100)) + scaleOut(targetScale = 0.88f, animationSpec = tween(100))),
         modifier = modifier.fillMaxWidth()
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -2736,8 +3096,9 @@ fun SeekbarPreviewPopup(
                 // Extracted Frame or Placeholder
                 val bmp = previewBitmap
                 if (bmp != null) {
+                    val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
                     androidx.compose.foundation.Image(
-                        bitmap = bmp.asImageBitmap(),
+                        bitmap = imageBitmap,
                         contentDescription = "Seek Preview",
                         contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -3072,17 +3433,22 @@ private fun EqualizerSheet(
         }
 
         // Animated horizontal page transitions matching Tracks & Online Subtitles
+        val reducedMotion = rememberSystemReducedMotion()
         AnimatedContent(
             targetState = selectedPreset,
             transitionSpec = {
-                val targetIndex = targetState.ordinal
-                val initialIndex = initialState.ordinal
-                if (targetIndex > initialIndex) {
-                    (slideInHorizontally { width -> width / 3 } + fadeIn(animationSpec = tween(200))) togetherWith
-                    (slideOutHorizontally { width -> -width / 3 } + fadeOut(animationSpec = tween(200)))
+                if (reducedMotion) {
+                    EnterTransition.None togetherWith ExitTransition.None
                 } else {
-                    (slideInHorizontally { width -> -width / 3 } + fadeIn(animationSpec = tween(200))) togetherWith
-                    (slideOutHorizontally { width -> width / 3 } + fadeOut(animationSpec = tween(200)))
+                    val targetIndex = targetState.ordinal
+                    val initialIndex = initialState.ordinal
+                    if (targetIndex > initialIndex) {
+                        (slideInHorizontally { width -> width / 3 } + fadeIn(animationSpec = tween(200))) togetherWith
+                        (slideOutHorizontally { width -> -width / 3 } + fadeOut(animationSpec = tween(200)))
+                    } else {
+                        (slideInHorizontally { width -> -width / 3 } + fadeIn(animationSpec = tween(200))) togetherWith
+                        (slideOutHorizontally { width -> width / 3 } + fadeOut(animationSpec = tween(200)))
+                    }
                 }
             },
             label = "equalizerPresetTransition"
@@ -3621,9 +3987,12 @@ private fun SegmentedAnimatedPillBar(
     compact: Boolean = false,
     bouncy: Boolean = true
 ) {
+    val reducedMotion = rememberSystemReducedMotion()
     val targetOffsetFraction by animateFloatAsState(
         targetValue = selectedIndex.toFloat(),
-        animationSpec = if (bouncy) {
+        animationSpec = if (reducedMotion) {
+            snap()
+        } else if (bouncy) {
             spring(
                 dampingRatio = Spring.DampingRatioLowBouncy,
                 stiffness = Spring.StiffnessMedium
@@ -3663,9 +4032,9 @@ private fun SegmentedAnimatedPillBar(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
                             ) { onSelectIndex(index) }
-                            .defaultMinSize(minHeight = if (compact) 30.dp else 36.dp)
+                            .defaultMinSize(minHeight = if (compact) 28.dp else 36.dp)
                             .padding(
-                                horizontal = if (compact || options.size >= 4) 4.dp else 8.dp,
+                                horizontal = if (compact || options.size >= 4) 10.dp else 8.dp,
                                 vertical = if (compact) 5.dp else 8.dp
                             ),
                         contentAlignment = Alignment.Center
@@ -3704,7 +4073,15 @@ private fun SegmentedAnimatedPillBar(
             val indicatorMeasurable = measurables[0]
             val tabMeasurables = measurables.drop(1)
             val tabCount = tabMeasurables.size.coerceAtLeast(1)
-            val tabWidth = if (constraints.hasBoundedWidth) constraints.maxWidth / tabCount else 0
+            val maxTabBudget = if (constraints.hasBoundedWidth) constraints.maxWidth / tabCount else Int.MAX_VALUE
+            val tabWidth = if (constraints.hasFixedWidth || (constraints.hasBoundedWidth && constraints.minWidth == constraints.maxWidth)) {
+                constraints.maxWidth / tabCount
+            } else {
+                val naturalMax = tabMeasurables.maxOfOrNull {
+                    it.maxIntrinsicWidth(constraints.maxHeight).coerceAtMost(maxTabBudget)
+                } ?: 0
+                naturalMax.coerceAtLeast((constraints.minWidth / tabCount))
+            }
 
             val tabPlaceables = tabMeasurables.map {
                 it.measure(
@@ -3724,7 +4101,11 @@ private fun SegmentedAnimatedPillBar(
 
             val indicatorXOffset = (targetOffsetFraction * tabWidth).roundToInt()
 
-            val layoutWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else (tabWidth * tabCount)
+            val layoutWidth = if (constraints.hasFixedWidth || (constraints.hasBoundedWidth && constraints.minWidth == constraints.maxWidth)) {
+                constraints.maxWidth
+            } else {
+                (tabWidth * tabCount).coerceIn(constraints.minWidth, if (constraints.hasBoundedWidth) constraints.maxWidth else Int.MAX_VALUE)
+            }
             layout(layoutWidth, maxHeight) {
                 indicatorPlaceable.placeRelative(indicatorXOffset, 0)
                 tabPlaceables.forEachIndexed { i, placeable ->

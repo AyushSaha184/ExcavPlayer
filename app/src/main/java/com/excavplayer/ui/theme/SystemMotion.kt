@@ -10,17 +10,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 
+val LocalRemoveAllAnimations = staticCompositionLocalOf { false }
+
 /**
- * True when the system requests reduced/no animations
- * (Accessibility > Remove animations, or animator scale = 0).
+ * True when the user toggled "Remove all animations" in settings OR when the system
+ * requests reduced/no animations (Accessibility > Remove animations, or animator scale = 0).
  */
 @Composable
 fun rememberSystemReducedMotion(): Boolean {
+    val removeAllAnimations = LocalRemoveAllAnimations.current
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var scale by remember { mutableFloatStateOf(1f) }
@@ -50,5 +54,5 @@ fun rememberSystemReducedMotion(): Boolean {
             resolver.unregisterContentObserver(contentObserver)
         }
     }
-    return scale == 0f
+    return removeAllAnimations || scale == 0f
 }

@@ -4,13 +4,16 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.LinearEasing
@@ -128,7 +131,10 @@ fun ExcavApp(
     }
 
     BackHandler(enabled = !playerOpen && (searchOpen || (tab != MainTab.FOLDERS && library.selectedFolder != null) || tab != MainTab.HOME)) {
-        if (searchOpen) searchOpen = false
+        if (searchOpen) {
+            searchOpen = false
+            vm.setSearchQuery("")
+        }
         else if (tab != MainTab.HOME) tab = MainTab.HOME
         else vm.closeFolder()
     }
@@ -223,7 +229,7 @@ fun ExcavApp(
                                 targetState = tab,
                                 transitionSpec = {
                                     if (reducedMotion) {
-                                        fadeIn(tween(120)).togetherWith(fadeOut(tween(120)))
+                                        EnterTransition.None.togetherWith(ExitTransition.None)
                                     } else if (targetState.ordinal > initialState.ordinal) {
                                         (slideInHorizontally(excavTween(ExcavMotion.Ui, ExcavEaseDrawer)) { it / 4 } +
                                             fadeIn(excavTween(ExcavMotion.Ui)))
@@ -267,6 +273,7 @@ fun ExcavApp(
                                     folderVideos = library.folderVideos,
                                     videos = library.videos,
                                     folderVideosMap = library.folderVideosMap,
+                                    folderTree = library.folderTree,
                                     onSelectFolder = { folder ->
                                         if (folder == null) vm.closeFolder() else vm.openFolder(folder)
                                     },
@@ -294,15 +301,18 @@ fun ExcavApp(
 
                     AnimatedVisibility(
                         visible = searchOpen,
-                        enter = if (reducedMotion) fadeIn(tween(140)) else (slideInVertically(tween(220, easing = FastOutSlowInEasing)) { -it / 6 } + fadeIn(tween(180))),
-                        exit = if (reducedMotion) fadeOut(tween(120)) else (slideOutVertically(tween(180, easing = FastOutSlowInEasing)) { -it / 6 } + fadeOut(tween(160))),
+                        enter = if (reducedMotion) EnterTransition.None else (slideInVertically(tween(220, easing = FastOutSlowInEasing)) { -it / 6 } + fadeIn(tween(180))),
+                        exit = if (reducedMotion) ExitTransition.None else (slideOutVertically(tween(180, easing = FastOutSlowInEasing)) { -it / 6 } + fadeOut(tween(160))),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         SearchScreen(
                             query = library.searchQuery,
                             results = library.searchResults,
                             onQueryChange = vm::setSearchQuery,
-                            onBack = { searchOpen = false },
+                            onBack = {
+                                searchOpen = false
+                                vm.setSearchQuery("")
+                            },
                             onPlay = {
                                 vm.play(it)
                             },
@@ -316,8 +326,8 @@ fun ExcavApp(
                 // Coordinated Floating Bottom Dock (Navbar + Dynamic Background Play Pill)
                 AnimatedVisibility(
                     visible = !searchOpen,
-                    enter = fadeIn(tween(180)),
-                    exit = fadeOut(tween(140)),
+                    enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(180)),
+                    exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(140)),
                     modifier = Modifier.align(Alignment.BottomCenter)
                 ) {
                     val isScrolledDown by remember {
@@ -378,7 +388,7 @@ fun ExcavApp(
             AnimatedVisibility(
                 visible = playerOpen,
                 enter = if (reducedMotion) {
-                    fadeIn(excavTween(ExcavMotion.Ui))
+                    EnterTransition.None
                 } else {
                     slideInHorizontally(
                         initialOffsetX = { it },
@@ -404,8 +414,8 @@ fun ExcavApp(
 
             AnimatedVisibility(
                 visible = isRefreshing,
-                enter = fadeIn(tween(200)),
-                exit = fadeOut(tween(200)),
+                enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(200)),
+                exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(200)),
                 modifier = Modifier.fillMaxSize()
             ) {
                 Box(
@@ -479,15 +489,17 @@ fun BottomDock(
         )
     }
 
+    val reducedMotion = rememberSystemReducedMotion()
+
     val audioActiveProgress by animateFloatAsState(
         targetValue = if (isBackgroundAudioActive) 1f else 0f,
-        animationSpec = dockSpring,
+        animationSpec = if (reducedMotion) snap() else dockSpring,
         label = "dockAudioActive"
     )
 
     val collapseProgress by animateFloatAsState(
         targetValue = if (isCollapsed) 1f else 0f,
-        animationSpec = dockSpring,
+        animationSpec = if (reducedMotion) snap() else dockSpring,
         label = "dockCollapse"
     )
 
@@ -497,7 +509,7 @@ fun BottomDock(
 
     val totalDockHeight by animateDpAsState(
         targetValue = if (isBackgroundAudioActive && !isCollapsed) (barHeight * 2f + spacing) else barHeight,
-        animationSpec = dockDpSpring,
+        animationSpec = if (reducedMotion) snap() else dockDpSpring,
         label = "dockTotalHeight"
     )
 
@@ -590,12 +602,18 @@ fun BottomDock(
     }
 }
 
+private val StaticWaveFactors = floatArrayOf(0.65f, 0.85f, 0.55f, 0.70f)
+private val StaticCircularWaveFactors = floatArrayOf(0.60f, 0.80f, 0.45f, 0.70f)
+
 @Composable
 fun HorizontalSoundWaves(
     isPlaying: Boolean,
     modifier: Modifier = Modifier
 ) {
     val reducedMotion = rememberSystemReducedMotion()
+    val staticColor = remember(reducedMotion) {
+        Color.White.copy(alpha = if (reducedMotion) 0.8f else 0.35f)
+    }
     if (reducedMotion || !isPlaying) {
         Canvas(modifier = modifier) {
             val count = 4
@@ -607,14 +625,13 @@ fun HorizontalSoundWaves(
 
             val minH = 2.5.dp.toPx()
             val maxH = size.height.coerceAtMost(10.dp.toPx())
-            val factors = listOf(0.65f, 0.85f, 0.55f, 0.70f)
             val activity = if (isPlaying) 1f else 0.15f
 
             for (i in 0 until count) {
                 val x = startX + i * (barWidthPx + barSpacingPx)
-                val h = minH + (maxH - minH) * factors[i] * activity
+                val h = minH + (maxH - minH) * StaticWaveFactors[i] * activity
                 drawLine(
-                    color = Color.White.copy(alpha = if (reducedMotion) 0.8f else 0.35f),
+                    color = staticColor,
                     start = Offset(x, centerY - h / 2f),
                     end = Offset(x, centerY + h / 2f),
                     strokeWidth = barWidthPx,
@@ -678,11 +695,17 @@ fun HorizontalSoundWaves(
 
         val minH = 2.5.dp.toPx()
         val maxH = size.height.coerceAtMost(10.dp.toPx())
-        val factors = listOf(t1, t2, t3, t4)
+        val rangeH = maxH - minH
 
         for (i in 0 until count) {
             val x = startX + i * (barWidthPx + barSpacingPx)
-            val h = minH + (maxH - minH) * factors[i] * playActivity
+            val factor = when (i) {
+                0 -> t1
+                1 -> t2
+                2 -> t3
+                else -> t4
+            }
+            val h = minH + rangeH * factor * playActivity
             drawLine(
                 color = Color.White,
                 start = Offset(x, centerY - h / 2f),
@@ -701,6 +724,11 @@ fun CircularAudioVisualizer(
     modifier: Modifier = Modifier
 ) {
     val reducedMotion = rememberSystemReducedMotion()
+    val density = LocalDensity.current
+    val hairlineStroke = remember(density) { Stroke(width = with(density) { 1.2.dp.toPx() }) }
+    val progressStroke = remember(density) { Stroke(width = with(density) { 1.8.dp.toPx() }, cap = StrokeCap.Round) }
+    val trackColor = remember { Color.White.copy(alpha = 0.20f) }
+
     if (reducedMotion || !isPlaying) {
         Box(
             modifier = modifier.size(52.dp),
@@ -712,10 +740,10 @@ fun CircularAudioVisualizer(
 
                 // 1. Minimal circular hairline track
                 drawCircle(
-                    color = Color.White.copy(alpha = 0.20f),
+                    color = trackColor,
                     radius = outerRadius,
                     center = center,
-                    style = Stroke(width = 1.2.dp.toPx())
+                    style = hairlineStroke
                 )
 
                 // 2. White circular progress indicator around the circumference showing elapsed time
@@ -727,7 +755,7 @@ fun CircularAudioVisualizer(
                         useCenter = false,
                         topLeft = Offset(center.x - outerRadius, center.y - outerRadius),
                         size = androidx.compose.ui.geometry.Size(outerRadius * 2f, outerRadius * 2f),
-                        style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
+                        style = progressStroke
                     )
                 }
 
@@ -742,20 +770,17 @@ fun CircularAudioVisualizer(
                 val maxHeight2 = 16.dp.toPx()
                 val maxHeight3 = 13.dp.toPx()
                 val maxHeight4 = 9.dp.toPx()
-
-                val factors = listOf(0.60f, 0.80f, 0.45f, 0.70f)
                 val activity = if (isPlaying) 1f else 0f
-
-                val heights = listOf(
-                    restingHeightPx + (maxHeight1 - restingHeightPx) * factors[0] * activity,
-                    restingHeightPx + (maxHeight2 - restingHeightPx) * factors[1] * activity,
-                    restingHeightPx + (maxHeight3 - restingHeightPx) * factors[2] * activity,
-                    restingHeightPx + (maxHeight4 - restingHeightPx) * factors[3] * activity
-                )
 
                 for (i in 0 until 4) {
                     val x = startX + i * (barWidthPx + barSpacingPx)
-                    val h = heights[i]
+                    val maxH = when (i) {
+                        0 -> maxHeight1
+                        1 -> maxHeight2
+                        2 -> maxHeight3
+                        else -> maxHeight4
+                    }
+                    val h = restingHeightPx + (maxH - restingHeightPx) * StaticCircularWaveFactors[i] * activity
                     drawLine(
                         color = Color.White,
                         start = Offset(x, center.y - h / 2f),
@@ -827,10 +852,10 @@ fun CircularAudioVisualizer(
 
             // 1. Minimal circular hairline track
             drawCircle(
-                color = Color.White.copy(alpha = 0.20f),
+                color = trackColor,
                 radius = outerRadius,
                 center = center,
-                style = Stroke(width = 1.2.dp.toPx())
+                style = hairlineStroke
             )
 
             // 2. White circular progress indicator around the circumference showing elapsed time
@@ -842,7 +867,7 @@ fun CircularAudioVisualizer(
                     useCenter = false,
                     topLeft = Offset(center.x - outerRadius, center.y - outerRadius),
                     size = androidx.compose.ui.geometry.Size(outerRadius * 2f, outerRadius * 2f),
-                    style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
+                    style = progressStroke
                 )
             }
 
@@ -858,16 +883,14 @@ fun CircularAudioVisualizer(
             val maxHeight3 = 13.dp.toPx()
             val maxHeight4 = 9.dp.toPx()
 
-            val heights = listOf(
-                restingHeightPx + (maxHeight1 - restingHeightPx) * t1 * playActivity,
-                restingHeightPx + (maxHeight2 - restingHeightPx) * t2 * playActivity,
-                restingHeightPx + (maxHeight3 - restingHeightPx) * t3 * playActivity,
-                restingHeightPx + (maxHeight4 - restingHeightPx) * t4 * playActivity
-            )
-
             for (i in 0 until 4) {
                 val x = startX + i * (barWidthPx + barSpacingPx)
-                val h = heights[i]
+                val h = when (i) {
+                    0 -> restingHeightPx + (maxHeight1 - restingHeightPx) * t1 * playActivity
+                    1 -> restingHeightPx + (maxHeight2 - restingHeightPx) * t2 * playActivity
+                    2 -> restingHeightPx + (maxHeight3 - restingHeightPx) * t3 * playActivity
+                    else -> restingHeightPx + (maxHeight4 - restingHeightPx) * t4 * playActivity
+                }
                 drawLine(
                     color = Color.White,
                     start = Offset(x, center.y - h / 2f),
@@ -892,6 +915,7 @@ fun BackgroundPlayPill(
     val playback = playerState.playback
     val pillShape = remember { RoundedCornerShape(percent = 50) }
 
+    val reducedMotion = rememberSystemReducedMotion()
     val swipeOffsetX = remember { androidx.compose.animation.core.Animatable(0f) }
     val coroutineScope = rememberCoroutineScope()
     var isDismissed by remember { mutableStateOf(false) }
@@ -922,15 +946,38 @@ fun BackgroundPlayPill(
                         if (kotlin.math.abs(offset) > thresholdPx) {
                             coroutineScope.launch {
                                 val target = if (offset > 0) size.width.toFloat() * 1.4f else -size.width.toFloat() * 1.4f
-                                swipeOffsetX.animateTo(
-                                    targetValue = target,
-                                    animationSpec = tween(320, easing = FastOutSlowInEasing)
-                                )
+                                if (reducedMotion) {
+                                    swipeOffsetX.snapTo(target)
+                                } else {
+                                    swipeOffsetX.animateTo(
+                                        targetValue = target,
+                                        animationSpec = tween(320, easing = FastOutSlowInEasing)
+                                    )
+                                }
                                 isDismissed = true
                                 vm.player.stop()
                             }
                         } else {
                             coroutineScope.launch {
+                                if (reducedMotion) {
+                                    swipeOffsetX.snapTo(0f)
+                                } else {
+                                    swipeOffsetX.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = spring(
+                                            dampingRatio = 0.82f,
+                                            stiffness = Spring.StiffnessMediumLow
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    onDragCancel = {
+                        coroutineScope.launch {
+                            if (reducedMotion) {
+                                swipeOffsetX.snapTo(0f)
+                            } else {
                                 swipeOffsetX.animateTo(
                                     targetValue = 0f,
                                     animationSpec = spring(
@@ -939,17 +986,6 @@ fun BackgroundPlayPill(
                                     )
                                 )
                             }
-                        }
-                    },
-                    onDragCancel = {
-                        coroutineScope.launch {
-                            swipeOffsetX.animateTo(
-                                targetValue = 0f,
-                                animationSpec = spring(
-                                    dampingRatio = 0.82f,
-                                    stiffness = Spring.StiffnessMediumLow
-                                )
-                            )
                         }
                     },
                     onHorizontalDrag = { change: androidx.compose.ui.input.pointer.PointerInputChange, dragAmount: Float ->

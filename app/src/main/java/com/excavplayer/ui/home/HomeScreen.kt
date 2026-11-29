@@ -25,11 +25,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
+import com.excavplayer.ui.theme.rememberSystemReducedMotion
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -160,11 +163,17 @@ fun HomeScreen(
         if (selectedGroup == null) onGroupScrollChanged(false)
     }
 
+    val reducedMotion = rememberSystemReducedMotion()
+
     AnimatedContent(
         targetState = selectedGroup,
         transitionSpec = {
-            fadeIn(animationSpec = tween(200, easing = FastOutSlowInEasing))
-                .togetherWith(fadeOut(animationSpec = tween(160, easing = FastOutSlowInEasing)))
+            if (reducedMotion) {
+                EnterTransition.None togetherWith ExitTransition.None
+            } else {
+                fadeIn(animationSpec = tween(200, easing = FastOutSlowInEasing))
+                    .togetherWith(fadeOut(animationSpec = tween(160, easing = FastOutSlowInEasing)))
+            }
         },
         label = "homeGroupNavigationTransition",
         modifier = Modifier.fillMaxSize()
@@ -229,7 +238,7 @@ fun HomeScreen(
                                     selectedVideoIds + video.id
                                 }
                             },
-                            modifier = Modifier.animateItem(),
+                            modifier = if (reducedMotion) Modifier else Modifier.animateItem(),
                             onMoreClick = if (!isSelectionMode) { { selectedVideoForMenu = video } } else null,
                             dropdownMenu = {
                                 if (!isSelectionMode && selectedVideoForMenu?.id == video.id) {
@@ -523,7 +532,7 @@ fun HomeScreen(
                                     selectedGroup = group 
                                 },
                                 onLongClick = null,
-                                modifier = Modifier.animateItem()
+                                modifier = if (reducedMotion) Modifier else Modifier.animateItem()
                             )
                         }
                     }

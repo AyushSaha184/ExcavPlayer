@@ -3,11 +3,14 @@ package com.excavplayer.ui.folders
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import com.excavplayer.ui.theme.rememberSystemReducedMotion
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -60,6 +63,7 @@ import com.excavplayer.ui.components.SectionTitle
 import com.excavplayer.ui.components.VideoOptionsMenu
 import com.excavplayer.ui.components.VideoPropertiesDialog
 import com.excavplayer.ui.components.rememberThumbnailLoader
+import com.excavplayer.ui.folders.logic.FolderTree
 import com.excavplayer.ui.folders.logic.FolderTreeManager
 import dev.chrisbanes.haze.hazeSource
 
@@ -70,6 +74,7 @@ fun FoldersScreen(
     folderVideos: List<Video>,
     videos: List<Video> = emptyList(),
     folderVideosMap: Map<String, List<Video>> = emptyMap(),
+    folderTree: FolderTree? = null,
     onSelectFolder: (Folder?) -> Unit,
     onPlay: (Video, List<Video>) -> Unit,
     onRenameVideo: (Video, String) -> Unit,
@@ -83,6 +88,7 @@ fun FoldersScreen(
     onRefresh: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val reducedMotion = rememberSystemReducedMotion()
     var selectedFolderPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedVideoIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val isSelectionMode = selectedFolderPaths.isNotEmpty() || selectedVideoIds.isNotEmpty()
@@ -133,9 +139,9 @@ fun FoldersScreen(
         isOverflowMenuOpen = false
     }
 
-    // Build the hierarchical directory tree from all detected video files
-    val tree = remember(videos) {
-        FolderTreeManager.buildTree(videos)
+    // Use background-derived hierarchical directory tree when available, falling back cleanly
+    val tree = remember(folderTree, videos) {
+        folderTree ?: FolderTreeManager.buildTree(videos)
     }
 
     LaunchedEffect(videos, tree, folders) {
@@ -219,8 +225,12 @@ fun FoldersScreen(
         AnimatedContent(
             targetState = selectedFolder,
             transitionSpec = {
-                fadeIn(animationSpec = tween(180, easing = FastOutSlowInEasing))
-                    .togetherWith(fadeOut(animationSpec = tween(140, easing = FastOutSlowInEasing)))
+                if (reducedMotion) {
+                    EnterTransition.None togetherWith ExitTransition.None
+                } else {
+                    fadeIn(animationSpec = tween(180, easing = FastOutSlowInEasing))
+                        .togetherWith(fadeOut(animationSpec = tween(140, easing = FastOutSlowInEasing)))
+                }
             },
             label = "folderNavigationTransition",
             modifier = Modifier.fillMaxSize()
@@ -281,7 +291,7 @@ fun FoldersScreen(
                                     onLongClick = {
                                         toggleFolderSelection(folder.path)
                                     },
-                                    modifier = Modifier.animateItem()
+                                    modifier = if (reducedMotion) Modifier else Modifier.animateItem()
                                 )
                             }
                         }
@@ -307,7 +317,7 @@ fun FoldersScreen(
                                     onLongClick = {
                                         toggleVideoSelection(video.id)
                                     },
-                                    modifier = Modifier.animateItem(),
+                                    modifier = if (reducedMotion) Modifier else Modifier.animateItem(),
                                     onMoreClick = if (!isSelectionMode) { { selectedVideoForMenu = video } } else null,
                                     dropdownMenu = {
                                         if (!isSelectionMode && selectedVideoForMenu?.id == video.id) {
@@ -373,7 +383,7 @@ fun FoldersScreen(
                                 onLongClick = {
                                     toggleFolderSelection(subFolder.path)
                                 },
-                                modifier = Modifier.animateItem()
+                                modifier = if (reducedMotion) Modifier else Modifier.animateItem()
                             )
                         }
 
@@ -415,7 +425,7 @@ fun FoldersScreen(
                                 onLongClick = {
                                     toggleVideoSelection(video.id)
                                 },
-                                modifier = Modifier.animateItem(),
+                                modifier = if (reducedMotion) Modifier else Modifier.animateItem(),
                                 onMoreClick = if (!isSelectionMode) { { selectedVideoForMenu = video } } else null,
                                 dropdownMenu = {
                                     if (!isSelectionMode && selectedVideoForMenu?.id == video.id) {

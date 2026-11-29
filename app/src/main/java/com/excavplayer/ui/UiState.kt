@@ -9,6 +9,7 @@ import com.excavplayer.domain.derivation.VideoGroup
 import com.excavplayer.domain.lifecycle.DeleteOutcome
 import com.excavplayer.domain.lifecycle.VideoLifecycle
 import com.excavplayer.domain.model.Folder
+import com.excavplayer.domain.model.NaturalVideoComparator
 import com.excavplayer.domain.model.RepeatMode
 import com.excavplayer.domain.model.UserSettings
 import com.excavplayer.domain.model.Video
@@ -17,6 +18,7 @@ import com.excavplayer.player.core.PlayerController
 import com.excavplayer.player.queue.PlaybackQueue
 import com.excavplayer.domain.repository.SettingsRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +29,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import com.excavplayer.update.AppUpdateManager
@@ -37,11 +40,22 @@ import androidx.paging.cachedIn
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.util.LruCache
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.update
 import com.excavplayer.R
+import com.excavplayer.subtitles.OnlineSubtitleRepository
+import com.excavplayer.subtitles.OnlineSubtitleResult
+import com.excavplayer.subtitles.SubtitleDownloader
+import com.excavplayer.subtitles.SubtitleSearchOutcome
+import com.excavplayer.subtitles.cleanVideoTitleForSubtitles
+import com.excavplayer.ui.folders.logic.FolderTree
+import com.excavplayer.ui.folders.logic.FolderTreeManager
 
 data class UserMessage(
     val id: Long = System.currentTimeMillis(),
@@ -56,12 +70,33 @@ data class LibraryUiState(
     val folders: List<Folder> = emptyList(),
     val groups: List<VideoGroup> = emptyList(),
     val folderVideosMap: Map<String, List<Video>> = emptyMap(),
+    val folderTree: FolderTree = FolderTree(emptyList(), emptyMap()),
     val searchQuery: String = "",
     val searchResults: List<Video> = emptyList(),
     val selectedFolder: Folder? = null,
     val folderVideos: List<Video> = emptyList(),
     val isSyncing: Boolean = false,
     val loading: Boolean = true
+)
+
+private data class DerivedLibrarySnapshot(
+    val videos: List<Video>,
+    val folders: List<Folder>,
+    val groups: List<VideoGroup>,
+    val folderVideosMap: Map<String, List<Video>>,
+    val folderTree: FolderTree,
+    val searchableVideos: List<Video>
+)
+
+data class OnlineSubtitleUiState(
+    val videoId: String? = null,
+    val query: String = "",
+    val hasSearched: Boolean = false,
+    val isSearching: Boolean = false,
+    val results: List<OnlineSubtitleResult> = emptyList(),
+    val selectedResultId: String? = null,
+    val isDownloading: Boolean = false,
+    val errorMessage: String? = null
 )
 
 @HiltViewModel
@@ -73,6 +108,8 @@ class ExcavViewModel @Inject constructor(
     val player: PlayerController,
     val queue: PlaybackQueue,
     val updateManager: AppUpdateManager,
+    private val onlineSubtitleRepository: OnlineSubtitleRepository,
+    private val subtitleDownloader: SubtitleDownloader,
     private val logger: AppLogger
 ) : ViewModel() {
 
@@ -112,12 +149,58 @@ class ExcavViewModel @Inject constructor(
     val pagedVideos: kotlinx.coroutines.flow.Flow<PagingData<Video>> = library.observePagedVideos()
         .cachedIn(viewModelScope)
 
+    private val derivedLibrary = combine(
+        library.observeVideos(),
+        library.observeFolders()
+    ) { videos, folders ->
+        val derived = LibraryDerivation.derive(videos, folders)
+        val folderTree = FolderTreeManager.buildTree(videos)
+        val searchableVideos = videos.sortedWith(NaturalVideoComparator)
+        DerivedLibrarySnapshot(
+            videos = videos,
+            folders = folders,
+            groups = derived.groups,
+            folderVideosMap = derived.folderVideosMap,
+            folderTree = folderTree,
+            searchableVideos = searchableVideos
+        )
+    }
+        .flowOn(Dispatchers.Default)
+        .shareIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), replay = 1)
+
+    private val searchCacheLock = Any()
+    private var lastSearchUniverse: List<Video> = emptyList()
+    private val searchResultCache = LruCache<String, List<Video>>(32)
+
     @OptIn(FlowPreview::class)
-    private val searchResults = query
-        .debounce(280L)
-        .flatMapLatest { value ->
-            if (value.isBlank()) flowOf(emptyList()) else library.searchVideos(value)
+    private val searchResults = combine(
+        query.debounce { value -> if (value.isBlank()) 0L else 100L },
+        derivedLibrary
+    ) { rawQuery, snapshot ->
+        val trimmed = rawQuery.trim()
+        if (trimmed.isEmpty()) {
+            emptyList()
+        } else {
+            val cacheKey = trimmed.lowercase()
+            val universe = snapshot.searchableVideos
+            synchronized(searchCacheLock) {
+                if (lastSearchUniverse !== universe) {
+                    searchResultCache.evictAll()
+                    lastSearchUniverse = universe
+                }
+                searchResultCache.get(cacheKey)?.let { return@combine it }
+            }
+            val matched = universe.filter { video ->
+                video.displayName.contains(trimmed, ignoreCase = true)
+            }
+            synchronized(searchCacheLock) {
+                if (lastSearchUniverse === universe) {
+                    searchResultCache.put(cacheKey, matched)
+                }
+            }
+            matched
         }
+    }.flowOn(Dispatchers.Default)
 
     private val folderVideos = selectedFolder.flatMapLatest { folder ->
         folder?.let { library.observeVideosInFolder(it.path) } ?: flowOf(emptyList())
@@ -125,28 +208,22 @@ class ExcavViewModel @Inject constructor(
 
     @Suppress("UNCHECKED_CAST")
     val libraryState: StateFlow<LibraryUiState> = combine(
-        library.observeVideos(),
+        derivedLibrary,
         library.observeContinueWatching(),
-        library.observeFolders(),
         query,
         searchResults,
         selectedFolder,
         folderVideos,
         settings.userSettings
     ) { values ->
-        val videos = values[0] as List<Video>
+        val snapshot = values[0] as DerivedLibrarySnapshot
         val continueWatching = values[1] as List<Video>
-        val folders = values[2] as List<Folder>
-        val searchQuery = values[3] as String
-        val searchResultsList = values[4] as List<Video>
-        val currentFolder = values[5] as Folder?
-        val currentFolderVideos = values[6] as List<Video>
-        val settings = values[7] as UserSettings
+        val searchQuery = values[2] as String
+        val searchResultsList = values[3] as List<Video>
+        val currentFolder = values[4] as Folder?
+        val currentFolderVideos = values[5] as List<Video>
 
-        val derived = LibraryDerivation.derive(videos, folders)
-        val groups = derived.groups
-        val folderMap = derived.folderVideosMap
-
+        val folderMap = snapshot.folderVideosMap
         val resolvedFolderVideos = if (currentFolderVideos.isNotEmpty()) {
             currentFolderVideos
         } else if (currentFolder != null) {
@@ -157,11 +234,12 @@ class ExcavViewModel @Inject constructor(
         }
 
         LibraryUiState(
-            videos = videos,
+            videos = snapshot.videos,
             continueWatching = continueWatching,
-            folders = folders,
-            groups = groups,
+            folders = snapshot.folders,
+            groups = snapshot.groups,
             folderVideosMap = folderMap,
+            folderTree = snapshot.folderTree,
             searchQuery = searchQuery,
             searchResults = searchResultsList,
             selectedFolder = currentFolder,
@@ -283,10 +361,14 @@ class ExcavViewModel @Inject constructor(
 
             when (val outcome = lifecycle.deleteVideos(videos)) {
                 is DeleteOutcome.ApprovalRequired -> _pendingApproval.value = outcome
-                is DeleteOutcome.Deleted ->
+                is DeleteOutcome.Deleted -> {
+                    onlineSubtitleRepository.deleteDownloadedSubtitlesAndCacheForVideos(outcome.videoIds)
                     showMessage("${videos.size} ${if (videos.size == 1) "video" else "videos"} deleted")
-                is DeleteOutcome.Partial ->
+                }
+                is DeleteOutcome.Partial -> {
+                    onlineSubtitleRepository.deleteDownloadedSubtitlesAndCacheForVideos(outcome.deletedIds)
                     showMessage("Deleted ${outcome.deletedIds.size} of ${videos.size} videos")
+                }
             }
         }
     }
@@ -297,6 +379,7 @@ class ExcavViewModel @Inject constructor(
             logger.i(TAG, "onDeleteConfirmed for ${videoIds.size} videos")
             when (val res = lifecycle.finalizeApprovedDeletion(videoIds)) {
                 is ExcavResult.Success -> {
+                    onlineSubtitleRepository.deleteDownloadedSubtitlesAndCacheForVideos(videoIds)
                     showMessage("${videoIds.size} ${if (videoIds.size == 1) "video" else "videos"} deleted")
                 }
                 is ExcavResult.Error -> {
@@ -549,6 +632,12 @@ class ExcavViewModel @Inject constructor(
         }
     }
 
+    fun setRemoveAllAnimations(enabled: Boolean) {
+        viewModelScope.launch {
+            settings.updateRemoveAllAnimations(enabled)
+        }
+    }
+
     fun setEqualizerEnabled(enabled: Boolean) {
         player.setVideoEqualizerEnabled(enabled)
     }
@@ -607,5 +696,171 @@ class ExcavViewModel @Inject constructor(
 
     fun setSubtitleDelay(delayMs: Long) {
         player.setSubtitleDelay(delayMs)
+    }
+
+    // -------------------------------------------------------------------------------------
+    // Online Subtitle Search & Download
+    // -------------------------------------------------------------------------------------
+    private val _onlineSubtitleState = MutableStateFlow(OnlineSubtitleUiState())
+    val onlineSubtitleState: StateFlow<OnlineSubtitleUiState> = _onlineSubtitleState.asStateFlow()
+
+    private var onlineSearchJob: Job? = null
+
+    fun prepareOnlineSubtitleForVideo(video: Video) {
+        val current = _onlineSubtitleState.value
+        if (current.videoId == video.id) return
+        onlineSearchJob?.cancel()
+        val prefilled = cleanVideoTitleForSubtitles(video.displayName).formatted
+        _onlineSubtitleState.value = OnlineSubtitleUiState(
+            videoId = video.id,
+            query = prefilled
+        )
+    }
+
+    fun updateOnlineSubtitleQuery(newQuery: String) {
+        _onlineSubtitleState.update { state ->
+            state.copy(
+                query = newQuery,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun clearOnlineSubtitleQuery() {
+        onlineSearchJob?.cancel()
+        _onlineSubtitleState.update {
+            it.copy(
+                query = "",
+                isSearching = false,
+                selectedResultId = null,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun searchOnlineSubtitles(video: Video?) {
+        val q = _onlineSubtitleState.value.query.trim()
+        if (q.isBlank() || _onlineSubtitleState.value.isSearching) return
+
+        onlineSearchJob?.cancel()
+        onlineSearchJob = viewModelScope.launch {
+            _onlineSubtitleState.update {
+                it.copy(
+                    videoId = video?.id ?: it.videoId,
+                    isSearching = true,
+                    hasSearched = true,
+                    selectedResultId = null,
+                    errorMessage = null
+                )
+            }
+
+            try {
+                when (val outcome = onlineSubtitleRepository.searchEnglishSubtitles(video?.id, q)) {
+                    is SubtitleSearchOutcome.Results -> {
+                        _onlineSubtitleState.update {
+                            it.copy(
+                                isSearching = false,
+                                results = outcome.items,
+                                selectedResultId = null,
+                                errorMessage = null
+                            )
+                        }
+                    }
+                    is SubtitleSearchOutcome.NoResults -> {
+                        _onlineSubtitleState.update {
+                            it.copy(
+                                isSearching = false,
+                                results = emptyList(),
+                                selectedResultId = null,
+                                errorMessage = null
+                            )
+                        }
+                    }
+                    is SubtitleSearchOutcome.NetworkError -> {
+                        _onlineSubtitleState.update {
+                            it.copy(
+                                isSearching = false,
+                                results = emptyList(),
+                                selectedResultId = null,
+                                errorMessage = "Connection failed. Check internet and try again."
+                            )
+                        }
+                    }
+                    is SubtitleSearchOutcome.ParseError -> {
+                        _onlineSubtitleState.update {
+                            it.copy(
+                                isSearching = false,
+                                results = emptyList(),
+                                selectedResultId = null,
+                                errorMessage = "Unable to load subtitles right now."
+                            )
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _onlineSubtitleState.update {
+                    it.copy(
+                        isSearching = false,
+                        results = emptyList(),
+                        selectedResultId = null,
+                        errorMessage = "Unable to load subtitles right now."
+                    )
+                }
+            } finally {
+                _onlineSubtitleState.update { it.copy(isSearching = false) }
+            }
+        }
+    }
+
+    fun toggleOnlineSubtitleSelection(resultId: String) {
+        _onlineSubtitleState.update { state ->
+            val nextId = if (state.selectedResultId == resultId) null else resultId
+            state.copy(selectedResultId = nextId)
+        }
+    }
+
+    fun downloadSelectedOnlineSubtitle(video: Video?, onSuccess: () -> Unit = {}) {
+        val state = _onlineSubtitleState.value
+        val selectedId = state.selectedResultId ?: return
+        val selectedResult = state.results.firstOrNull { it.id == selectedId } ?: return
+        if (state.isDownloading) return
+        val targetVideoId = video?.id
+
+        viewModelScope.launch {
+            _onlineSubtitleState.update { it.copy(isDownloading = true, errorMessage = null) }
+            try {
+                val result = subtitleDownloader.downloadToExcavPlayerFolder(
+                    result = selectedResult,
+                    videoTitle = video?.displayName ?: state.query
+                )
+                result.onSuccess { downloaded ->
+                    onlineSubtitleRepository.recordDownloadedSubtitle(targetVideoId, selectedResult, downloaded)
+                    val activeVideoId = player.state.value.currentVideo?.id
+                    if (targetVideoId == null || activeVideoId == targetVideoId) {
+                        player.addExternalSubtitle(
+                            uri = downloaded.uriString,
+                            label = downloaded.label,
+                            mimeType = downloaded.mimeType
+                        )
+                    }
+                    _onlineSubtitleState.update {
+                        it.copy(isDownloading = false, errorMessage = null)
+                    }
+                    showMessage("Subtitle downloaded to Downloads/ExcavPlayer")
+                    onSuccess()
+                }.onFailure { err ->
+                    _onlineSubtitleState.update {
+                        it.copy(
+                            isDownloading = false,
+                            errorMessage = err.message ?: "Download failed."
+                        )
+                    }
+                }
+            } finally {
+                _onlineSubtitleState.update { it.copy(isDownloading = false) }
+            }
+        }
     }
 }

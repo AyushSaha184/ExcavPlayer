@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -12,7 +14,9 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import com.excavplayer.ui.theme.rememberSystemReducedMotion
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.expandHorizontally
@@ -52,7 +56,11 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -100,6 +108,20 @@ private val SelectionDimFade = tween<Float>(
     easing = ExcavEaseOut
 )
 
+private val CardOuterShape = RoundedCornerShape(
+    topStart = 28.dp,
+    topEnd = 28.dp,
+    bottomStart = 38.dp,
+    bottomEnd = 38.dp
+)
+
+private val CardInnerThumbShape = RoundedCornerShape(
+    topStart = 28.dp,
+    topEnd = 28.dp,
+    bottomStart = 14.dp,
+    bottomEnd = 14.dp
+)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Modifier.tactileCard(
@@ -110,10 +132,11 @@ fun Modifier.tactileCard(
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ): Modifier {
+    val reducedMotion = rememberSystemReducedMotion()
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) pressScale else 1f,
-        animationSpec = spring(
+        targetValue = if (isPressed && !reducedMotion) pressScale else 1f,
+        animationSpec = if (reducedMotion) snap() else spring(
             dampingRatio = 0.78f,
             stiffness = if (isPressed) Spring.StiffnessMedium else Spring.StiffnessLow
         ),
@@ -178,18 +201,19 @@ fun AnimatedDialogContainer(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
-    var isVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
+    val reducedMotion = rememberSystemReducedMotion()
+    var isVisible by remember(reducedMotion) { mutableStateOf(reducedMotion) }
+    LaunchedEffect(reducedMotion) {
         isVisible = true
     }
     val scale by animateFloatAsState(
         targetValue = if (isVisible) 1f else 0.90f,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
         label = "dialogScale"
     )
     val alpha by animateFloatAsState(
         targetValue = if (isVisible) 1f else 0f,
-        animationSpec = tween(180, easing = FastOutSlowInEasing),
+        animationSpec = if (reducedMotion) snap() else tween(180, easing = FastOutSlowInEasing),
         label = "dialogAlpha"
     )
 
@@ -595,12 +619,16 @@ fun BottomNav(
             var materialPresence by remember { mutableFloatStateOf(0f) }
             var isInitialized by remember { mutableStateOf(false) }
 
+            val reducedMotion = rememberSystemReducedMotion()
             // 3-Spring Physics: 1) Travel Spring, 2) Lift Springs (X/Y), 3) Material Spring
-            LaunchedEffect(selectedIndex, tabStepPx) {
+            LaunchedEffect(selectedIndex, tabStepPx, reducedMotion) {
                 if (tabStepPx <= 0f) return@LaunchedEffect
 
-                if (!isInitialized) {
+                if (!isInitialized || reducedMotion) {
                     animatedPillOffset = pillTargetPx
+                    liftX = 0f
+                    liftY = 0f
+                    materialPresence = 0f
                     isInitialized = true
                     return@LaunchedEffect
                 }
@@ -716,7 +744,7 @@ fun BottomNav(
                         val isSelected = index == selectedIndex
                         val contentAlpha by animateFloatAsState(
                             targetValue = if (isSelected) 1.0f else 0.60f,
-                            animationSpec = tween(180),
+                            animationSpec = if (reducedMotion) snap() else tween(180),
                             label = "tabContentAlpha"
                         )
 
@@ -834,9 +862,10 @@ fun VideoCard(
     dropdownMenu: (@Composable () -> Unit)? = null
 ) {
     val resLabel = formatResolution(video.width, video.height)
+    val reducedMotion = rememberSystemReducedMotion()
     val animatedAlpha by animateFloatAsState(
         targetValue = if (isSelectionMode && !isSelected) 0.65f else 1f,
-        animationSpec = SelectionDimFade,
+        animationSpec = if (reducedMotion) snap() else SelectionDimFade,
         label = "selectionAlpha"
     )
 
@@ -1129,8 +1158,9 @@ fun GroupThumbnail(videos: List<Video>, modifier: Modifier = Modifier) {
         contentAlignment = Alignment.Center
     ) {
         bitmap?.let {
+            val imageBitmap = remember(it) { it.asImageBitmap() }
             Image(
-                bitmap = it.asImageBitmap(),
+                bitmap = imageBitmap,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop
@@ -1157,11 +1187,12 @@ fun GroupCard(
 ) {
     val totalSize = videos.sumOf { it.sizeBytes }
     val totalCount = videos.size
-    val cardShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = 38.dp, bottomEnd = 38.dp)
-    val thumbnailShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = 14.dp, bottomEnd = 14.dp)
+    val cardShape = CardOuterShape
+    val thumbnailShape = CardInnerThumbShape
+    val reducedMotion = rememberSystemReducedMotion()
     val animatedAlpha by animateFloatAsState(
         targetValue = if (isSelectionMode && !isSelected) 0.65f else 1f,
-        animationSpec = SelectionDimFade,
+        animationSpec = if (reducedMotion) snap() else SelectionDimFade,
         label = "selectionAlpha"
     )
 
@@ -1289,9 +1320,10 @@ fun ContinueWatchingRowCard(
     val progress = ((video.resumePositionMs ?: 0L).toFloat() / video.durationMs.coerceAtLeast(1L)).coerceIn(0f, 1f)
     val watched = video.resumePositionMs ?: 0L
     val remaining = (video.durationMs - watched).coerceAtLeast(0L)
+    val reducedMotion = rememberSystemReducedMotion()
     val animatedAlpha by animateFloatAsState(
         targetValue = if (isSelectionMode && !isSelected) 0.65f else 1f,
-        animationSpec = SelectionDimFade,
+        animationSpec = if (reducedMotion) snap() else SelectionDimFade,
         label = "selectionAlpha"
     )
 
@@ -1426,11 +1458,12 @@ fun FolderCard(
 ) {
     val totalSize = if (folder.totalSizeBytes > 0) folder.totalSizeBytes else videos.sumOf { it.sizeBytes }
     val totalCount = if (folder.videoCount > 0) folder.videoCount else videos.size
-    val cardShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = 38.dp, bottomEnd = 38.dp)
-    val thumbnailShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = 14.dp, bottomEnd = 14.dp)
+    val cardShape = CardOuterShape
+    val thumbnailShape = CardInnerThumbShape
+    val reducedMotion = rememberSystemReducedMotion()
     val animatedAlpha by animateFloatAsState(
         targetValue = if (isSelectionMode && !isSelected) 0.65f else 1f,
-        animationSpec = SelectionDimFade,
+        animationSpec = if (reducedMotion) snap() else SelectionDimFade,
         label = "selectionAlpha"
     )
 
@@ -1666,9 +1699,10 @@ fun ListVideoRow(
     val sizeStr = formatFileSize(video.sizeBytes)
     val formatStr = video.fileFormat
     val resumePos = video.resumePositionMs ?: 0L
+    val reducedMotion = rememberSystemReducedMotion()
     val animatedAlpha by animateFloatAsState(
         targetValue = if (isSelectionMode && !isSelected) 0.65f else 1f,
-        animationSpec = SelectionDimFade,
+        animationSpec = if (reducedMotion) snap() else SelectionDimFade,
         label = "selectionAlpha"
     )
 
@@ -2976,8 +3010,9 @@ fun Thumbnail(video: Video, modifier: Modifier) {
         contentAlignment = Alignment.Center
     ) {
         bitmap?.let {
+            val imageBitmap = remember(it) { it.asImageBitmap() }
             Image(
-                bitmap = it.asImageBitmap(),
+                bitmap = imageBitmap,
                 contentDescription = stringResource(R.string.thumbnail_description, video.displayName),
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop
@@ -2993,6 +3028,20 @@ fun Thumbnail(video: Video, modifier: Modifier) {
 
 @Composable
 fun AudioWaveEqualizer(modifier: Modifier = Modifier, color: Color = ExcavPalette.Blue) {
+    val reducedMotion = rememberSystemReducedMotion()
+    if (reducedMotion) {
+        Row(
+            modifier = modifier.height(18.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(Modifier.width(3.dp).fillMaxHeight(0.60f).clip(ExcavShapes.Pill).background(color))
+            Box(Modifier.width(3.dp).fillMaxHeight(0.85f).clip(ExcavShapes.Pill).background(color))
+            Box(Modifier.width(3.dp).fillMaxHeight(0.45f).clip(ExcavShapes.Pill).background(color))
+            Box(Modifier.width(3.dp).fillMaxHeight(0.75f).clip(ExcavShapes.Pill).background(color))
+        }
+        return
+    }
     val infiniteTransition = rememberInfiniteTransition(label = "wave")
     val h1 by infiniteTransition.animateFloat(
         initialValue = 0.20f,
@@ -3035,21 +3084,23 @@ fun AudioWaveEqualizer(modifier: Modifier = Modifier, color: Color = ExcavPalett
 fun SleekRadioButton(
     selected: Boolean,
     onClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    unselectedBorderColor: Color = ExcavPalette.Line
 ) {
+    val reducedMotion = rememberSystemReducedMotion()
     val dotScale by animateFloatAsState(
         targetValue = if (selected) 1f else 0.92f,
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium),
+        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium),
         label = "radioDotScale"
     )
     val dotAlpha by animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
-        animationSpec = tween(durationMillis = 100, easing = ExcavEaseOut),
+        animationSpec = if (reducedMotion) snap() else tween(durationMillis = 100, easing = ExcavEaseOut),
         label = "radioDotAlpha"
     )
     val borderColor by animateColorAsState(
-        targetValue = if (selected) ExcavPalette.CyanGlow else ExcavPalette.Line,
-        animationSpec = tween(180),
+        targetValue = if (selected) ExcavPalette.CyanGlow else unselectedBorderColor,
+        animationSpec = if (reducedMotion) snap() else tween(180),
         label = "radioBorderColor"
     )
 
@@ -3123,8 +3174,8 @@ fun UserMessageHost(message: UserMessage?, onDismiss: () -> Unit) {
     val reducedMotion = rememberSystemReducedMotion()
     AnimatedVisibility(
         visible = message != null,
-        enter = if (reducedMotion) fadeIn(tween(120)) else (slideInVertically(initialOffsetY = { -it }) + fadeIn()),
-        exit = if (reducedMotion) fadeOut(tween(120)) else (slideOutVertically(targetOffsetY = { -it }) + fadeOut())
+        enter = if (reducedMotion) EnterTransition.None else (slideInVertically(initialOffsetY = { -it }) + fadeIn()),
+        exit = if (reducedMotion) ExitTransition.None else (slideOutVertically(targetOffsetY = { -it }) + fadeOut())
     ) {
         val activeMessage = latestMessage
         if (activeMessage != null) {
@@ -3189,10 +3240,11 @@ fun ExcavSleekSlider(
     showZeroMarker: Boolean = false
 ) {
     var isDragging by remember { mutableStateOf(false) }
+    val reducedMotion = rememberSystemReducedMotion()
 
     val thumbScale by animateFloatAsState(
         targetValue = if (isDragging) 1.30f else 1f,
-        animationSpec = spring(
+        animationSpec = if (reducedMotion) snap() else spring(
             dampingRatio = 0.75f,
             stiffness = if (isDragging) Spring.StiffnessMedium else Spring.StiffnessLow
         ),
@@ -3248,69 +3300,78 @@ fun ExcavSleekSlider(
                 val fraction = if (valueRange.endInclusive > valueRange.start) {
                     ((sliderState.value - valueRange.start) / (valueRange.endInclusive - valueRange.start)).coerceIn(0f, 1f)
                 } else 0f
+                val trackShape = remember(trackHeight) { RoundedCornerShape(trackHeight / 2f) }
+                val activeBrush = remember(enabled) {
+                    Brush.horizontalGradient(
+                        listOf(
+                            if (enabled) ExcavPalette.Silver else ExcavPalette.Silver.copy(alpha = 0.35f),
+                            if (enabled) ExcavPalette.Blue else ExcavPalette.Blue.copy(alpha = 0.35f)
+                        )
+                    )
+                }
 
-                BoxWithConstraints(
+                Spacer(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(trackHeight)
-                        .clip(RoundedCornerShape(trackHeight / 2f))
-                        .background(Color(0xFF232A3B))
-                ) {
-                    val fullWidth = maxWidth
+                        .clip(trackShape)
+                        .drawWithCache {
+                            val trackBg = Color(0xFF232A3B)
+                            val bufferColor = Color.White.copy(alpha = 0.25f)
+                            val tickColor = Color.White.copy(alpha = 0.65f)
+                            val zeroColor = Color.White.copy(alpha = 0.9f)
+                            val barCorner = CornerRadius(3.dp.toPx())
+                            val tickWidthPx = 2.dp.toPx()
+                            val zeroWidthPx = 2.5.dp.toPx()
+                            val oneDpPx = 1.dp.toPx()
 
-                    // Layer 1: Buffered Progress Layer
-                    if (bufferedFraction > 0f) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .fillMaxWidth(bufferedFraction.coerceIn(0f, 1f))
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(Color.White.copy(alpha = 0.25f))
-                        )
-                    }
+                            onDrawBehind {
+                                val fullW = size.width
+                                val fullH = size.height
+                                drawRect(color = trackBg)
 
-                    // Layer 2: Chapter Tick Marks (Defensive density filtered)
-                    if (chapterFractions.isNotEmpty()) {
-                        chapterFractions.forEach { tickFrac ->
-                            if (tickFrac in 0.01f..0.99f) {
-                                Box(
-                                    modifier = Modifier
-                                        .offset(x = fullWidth * tickFrac - 1.dp)
-                                        .width(2.dp)
-                                        .fillMaxHeight()
-                                        .background(Color.White.copy(alpha = 0.65f))
-                                )
+                                // Layer 1: Buffered Progress Layer
+                                val bufFrac = bufferedFraction.coerceIn(0f, 1f)
+                                if (bufFrac > 0f) {
+                                    drawRoundRect(
+                                        color = bufferColor,
+                                        size = Size(fullW * bufFrac, fullH),
+                                        cornerRadius = barCorner
+                                    )
+                                }
+
+                                // Layer 2: Chapter Tick Marks
+                                for (i in chapterFractions.indices) {
+                                    val tickFrac = chapterFractions[i]
+                                    if (tickFrac in 0.01f..0.99f) {
+                                        drawRect(
+                                            color = tickColor,
+                                            topLeft = Offset(fullW * tickFrac - oneDpPx, 0f),
+                                            size = Size(tickWidthPx, fullH)
+                                        )
+                                    }
+                                }
+
+                                // Layer 3: Active Played Progress Layer
+                                if (fraction > 0f) {
+                                    drawRoundRect(
+                                        brush = activeBrush,
+                                        size = Size(fullW * fraction, fullH),
+                                        cornerRadius = barCorner
+                                    )
+                                }
+
+                                if (showZeroMarker && valueRange.start < 0f && valueRange.endInclusive > 0f) {
+                                    val zeroFrac = (-valueRange.start) / (valueRange.endInclusive - valueRange.start)
+                                    drawRect(
+                                        color = zeroColor,
+                                        topLeft = Offset(fullW * zeroFrac - oneDpPx, 0f),
+                                        size = Size(zeroWidthPx, fullH)
+                                    )
+                                }
                             }
                         }
-                    }
-
-                    // Layer 3: Active Played Progress Layer
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(fraction)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(
-                                        if (enabled) ExcavPalette.Silver else ExcavPalette.Silver.copy(alpha = 0.35f),
-                                        if (enabled) ExcavPalette.Blue else ExcavPalette.Blue.copy(alpha = 0.35f)
-                                    )
-                                )
-                            )
-                    )
-
-                    if (showZeroMarker && valueRange.start < 0f && valueRange.endInclusive > 0f) {
-                        val zeroFrac = (-valueRange.start) / (valueRange.endInclusive - valueRange.start)
-                        Box(
-                            modifier = Modifier
-                                .offset(x = fullWidth * zeroFrac - 1.dp)
-                                .width(2.5.dp)
-                                .fillMaxHeight()
-                                .background(Color.White.copy(alpha = 0.9f))
-                        )
-                    }
-                }
+                )
             }
         )
 

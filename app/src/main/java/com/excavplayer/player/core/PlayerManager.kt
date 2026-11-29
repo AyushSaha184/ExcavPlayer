@@ -3,6 +3,7 @@ package com.excavplayer.player.core
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.OpenableColumns
 import com.excavplayer.service.PlaybackService
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -50,8 +51,11 @@ import com.excavplayer.player.tracks.TrackManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -63,12 +67,30 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.excavplayer.data.database.dao.EqualizerPreferenceDao
 import com.excavplayer.data.database.dao.SubtitlePreferenceDao
+import com.excavplayer.data.database.dao.VideoChapterCacheDao
 import com.excavplayer.data.database.entity.EqualizerPreferenceEntity
 import com.excavplayer.data.database.entity.SubtitlePreferenceEntity
+import com.excavplayer.data.database.entity.VideoChapterCacheEntity
+import com.excavplayer.domain.model.ChapterType
 import com.excavplayer.domain.model.EqualizerState
+import com.excavplayer.domain.model.MediaChapter
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+
+@Serializable
+internal data class CachedChapterDto(
+    val id: String,
+    val title: String,
+    val startTimeMs: Long,
+    val endTimeMs: Long,
+    val type: String
+)
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Singleton
@@ -79,6 +101,7 @@ class PlayerManager @Inject constructor(
     private val persistenceManager: PlaybackPersistenceManager,
     private val subtitlePreferenceDao: SubtitlePreferenceDao,
     private val equalizerPreferenceDao: EqualizerPreferenceDao,
+    private val videoChapterCacheDao: VideoChapterCacheDao,
     val queue: PlaybackQueue,
     private val chapterExtractor: ChapterExtractor,
     private val seekPreviewLoader: SeekPreviewLoader,
@@ -88,6 +111,8 @@ class PlayerManager @Inject constructor(
 
     companion object {
         private const val TAG = "PlayerManager"
+        private const val EXTERNAL_SUB_TRACK_ID = "external_sub"
+        private val ChapterCacheJson = Json { ignoreUnknownKeys = true }
     }
 
     private val coroutineExceptionHandler = CoroutineExceptionHandler { _, throwable ->
@@ -110,40 +135,42 @@ class PlayerManager @Inject constructor(
 
     private var currentSettings = UserSettings()
     private var userDisabledSubtitlesForSession = false
+    private var hasSavedExternalSubtitleForSession = false
+    private var userSelectedSubtitleTrackForSession: String? = null
     private var audioTrackInitializedForSession = false
     private var userSelectedAudioTrackForSession: String? = null
     private var savedAudioPreferenceForVideo: String? = null
     private val activeExternalSubtitles = mutableListOf<MediaItem.SubtitleConfiguration>()
+    private val decoderInfoCache = ConcurrentHashMap<String, List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo>>()
+    private val baseMediaItemCache = android.util.LruCache<String, MediaItem>(8)
+    private var coarsePrefetchJob: Job? = null
+    private val hasDolbyVisionHardware: Boolean by lazy {
+        try {
+            MediaCodecUtil.getDecoderInfos(MimeTypes.VIDEO_DOLBY_VISION, false, false).isNotEmpty()
+        } catch (_: Throwable) {
+            false
+        }
+    }
 
     /** The live player instance. Created on first access (e.g. when playback or the media session needs it). */
     override fun sessionPlayer(): ExoPlayer = exoPlayer
 
     private val exoPlayer: ExoPlayer by lazy {
         val mediaCodecSelector = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
-            var decoders = MediaCodecUtil.getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
+            val hwMode = currentSettings.hardwareAccelerationMode
+            val cacheKey = "$mimeType:$requiresSecureDecoder:$requiresTunnelingDecoder:$hwMode"
+            decoderInfoCache.getOrPut(cacheKey) {
+                var decoders = MediaCodecUtil.getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
 
-            // If Dolby Vision has no hardware decoders on this device, fall back to HEVC
-            // so Profile 7 and Profile 8 videos decode seamlessly via their HDR10 base layer
-            if (decoders.isEmpty() && mimeType.equals(MimeTypes.VIDEO_DOLBY_VISION, ignoreCase = true)) {
-                decoders = MediaCodecUtil.getDecoderInfos(MimeTypes.VIDEO_H265, requiresSecureDecoder, requiresTunnelingDecoder)
-            }
+                // If Dolby Vision has no hardware decoders on this device, fall back to HEVC
+                // so Profile 7 and Profile 8 videos decode seamlessly via their HDR10 base layer
+                if (decoders.isEmpty() && mimeType.equals(MimeTypes.VIDEO_DOLBY_VISION, ignoreCase = true)) {
+                    decoders = MediaCodecUtil.getDecoderInfos(MimeTypes.VIDEO_H265, requiresSecureDecoder, requiresTunnelingDecoder)
+                }
 
-            when (currentSettings.hardwareAccelerationMode) {
-                "Disabled" -> {
-                    // Pure software decoding: prioritize software decoders
-                    decoders.sortedBy { it.hardwareAccelerated }
-                }
-                "Full Acceleration" -> {
-                    // Full hardware decoding & direct GPU output
-                    decoders.sortedByDescending { it.hardwareAccelerated }
-                }
-                "Decoding Acceleration" -> {
-                    // Hardware accelerated decoding
-                    decoders.sortedByDescending { it.hardwareAccelerated }
-                }
-                else -> { // "Automatic"
-                    // Automatic: hardware first with graceful fallback
-                    decoders.sortedByDescending { it.hardwareAccelerated }
+                when (hwMode) {
+                    "Disabled" -> decoders.sortedBy { it.hardwareAccelerated }
+                    else -> decoders.sortedByDescending { it.hardwareAccelerated }
                 }
             }
         }
@@ -314,11 +341,26 @@ class PlayerManager @Inject constructor(
             val settings = settingsRepository.userSettings.first()
             currentSettings = settings
             userDisabledSubtitlesForSession = false
+            hasSavedExternalSubtitleForSession = false
+            userSelectedSubtitleTrackForSession = null
             activeExternalSubtitles.clear()
             pausedByHeadset = false
             audioTrackInitializedForSession = false
             userSelectedAudioTrackForSession = null
-            val savedPlayback = playbackRepository.getPlaybackState(video.id)
+            applyTrackSelectionPreferences(settings)
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                .build()
+
+            val (savedPlayback, savedSubPref, savedEqPref, cachedChapterRow) = coroutineScope {
+                val pDef = async(dispatchers.io) { playbackRepository.getPlaybackState(video.id) }
+                val sDef = async(dispatchers.io) { runCatching { subtitlePreferenceDao.getPreferences(video.id) }.getOrNull() }
+                val eDef = async(dispatchers.io) { runCatching { equalizerPreferenceDao.getPreferences(video.id) }.getOrNull() }
+                val cDef = async(dispatchers.io) { runCatching { videoChapterCacheDao.getCached(video.id) }.getOrNull() }
+                Tuple4(pDef.await(), sDef.await(), eDef.await(), cDef.await())
+            }
+
             savedAudioPreferenceForVideo = savedPlayback?.selectedAudioTrackId
             val rawPos = if (!settings.autoResume) {
                 0L
@@ -333,7 +375,6 @@ class PlayerManager @Inject constructor(
             )
             val resumePos = if (isCompleted) 0L else rawPos
 
-            val savedSubPref = runCatching { subtitlePreferenceDao.getPreferences(video.id) }.getOrNull()
             val initialDelay = savedSubPref?.subtitleDelayMs ?: 0L
 
             if (savedSubPref?.externalSubtitleUri != null) {
@@ -346,7 +387,9 @@ class PlayerManager @Inject constructor(
                             val f = File(subUri.path ?: uriStr)
                             exists = f.exists() && f.length() > 0
                         } else {
-                            context.contentResolver.openInputStream(subUri)?.use { exists = true }
+                            exists = context.contentResolver.openAssetFileDescriptor(subUri, "r")?.use { afd ->
+                                afd.length != 0L
+                            } ?: context.contentResolver.openInputStream(subUri)?.use { true } ?: false
                         }
                     } catch (_: Exception) {
                         exists = false
@@ -354,7 +397,7 @@ class PlayerManager @Inject constructor(
                 }
 
                 if (exists && subUri != null) {
-                    val cleanName = subUri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':').orEmpty()
+                    val cleanName = resolveSubtitleDisplayName(subUri)
                     val ext = cleanName.substringAfterLast('.', "").lowercase()
                     val mimeType = when (ext) {
                         "srt" -> androidx.media3.common.MimeTypes.APPLICATION_SUBRIP
@@ -365,17 +408,27 @@ class PlayerManager @Inject constructor(
                     }
                     val label = if (cleanName.isNotBlank()) cleanName.substringBeforeLast('.') else "External Subtitle"
                     val subConfig = MediaItem.SubtitleConfiguration.Builder(subUri)
+                        .setId(EXTERNAL_SUB_TRACK_ID)
                         .setMimeType(mimeType)
                         .setLabel(label)
                         .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
                         .build()
                     activeExternalSubtitles.add(subConfig)
+                    hasSavedExternalSubtitleForSession = true
+                    userSelectedSubtitleTrackForSession = EXTERNAL_SUB_TRACK_ID
+                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                        .build()
                 } else {
                     // If deleted from storage, silently update database without throwing any warnings
                     playerScope.launch {
                         runCatching {
                             subtitlePreferenceDao.upsertPreferences(
-                                savedSubPref.copy(externalSubtitleUri = null)
+                                savedSubPref.copy(
+                                    externalSubtitleUri = null,
+                                    preferredSubtitleTrackId = null
+                                )
                             )
                         }
                     }
@@ -385,7 +438,6 @@ class PlayerManager @Inject constructor(
             val mediaItem = buildMediaItem(video, activeExternalSubtitles.toList())
             persistenceManager.onSessionStarted()
 
-            val savedEqPref = runCatching { equalizerPreferenceDao.getPreferences(video.id) }.getOrNull()
             val initialEqState = if (savedEqPref != null) {
                 EqualizerState(
                     enabled = savedEqPref.enabled,
@@ -402,6 +454,8 @@ class PlayerManager @Inject constructor(
                 )
             }
 
+            val cachedChapters = decodeCachedChaptersIfFresh(cachedChapterRow, video)
+
             _state.update {
                 it.copy(
                     currentVideo = video,
@@ -410,7 +464,7 @@ class PlayerManager @Inject constructor(
                     isMuted = false,
                     isHdr = false,
                     isUnsupportedDolbyVisionProfile5 = false,
-                    chapters = emptyList(),
+                    chapters = cachedChapters ?: emptyList(),
                     subtitleDelayMs = initialDelay,
                     equalizerState = initialEqState,
                     playback = it.playback.copy(
@@ -443,27 +497,46 @@ class PlayerManager @Inject constructor(
             }
             exoPlayer.play()
 
-            // Asynchronously extract container-level chapters (MKV EBML, MP4 atoms, sidecars)
-            playerScope.launch(dispatchers.io) {
-                try {
-                    val initialDur = video.durationMs.takeIf { it > 0 } ?: exoPlayer.duration.takeIf { it > 0 }
-                    val containerChapters = chapterExtractor.extractFromUri(video.uri, initialDur)
-                    if (containerChapters.isNotEmpty() && _state.value.currentVideo?.id == video.id) {
-                        _state.update { current ->
-                            if (current.currentVideo?.id == video.id) {
-                                val activeDur = exoPlayer.duration.takeIf { it > 0 } ?: initialDur
-                                val combined = chapterExtractor.sanitizeAndNormalize(
-                                    rawChapters = (current.chapters + containerChapters).map {
-                                        RawChapter(it.id, it.title, it.startTimeMs, it.endTimeMs)
-                                    },
-                                    videoDurationMs = activeDur
-                                )
-                                current.copy(chapters = combined)
-                            } else current
-                        }
+            // Asynchronously extract container-level chapters only if cache missed or file modified
+            val initialDur = video.durationMs.takeIf { it > 0 } ?: exoPlayer.duration.takeIf { it > 0 }
+            if (cachedChapters == null) {
+                playerScope.launch(dispatchers.io) {
+                    try {
+                        val containerChapters = chapterExtractor.extractFromUri(video.uri, initialDur)
+                        val activeDur = _playbackPosition.value.durationMs.takeIf { it > 0 } ?: initialDur
+                        val normalized = if (containerChapters.isNotEmpty() && _state.value.currentVideo?.id == video.id) {
+                            var resultChapters = containerChapters
+                            _state.update { current ->
+                                if (current.currentVideo?.id == video.id) {
+                                    val combined = chapterExtractor.sanitizeAndNormalize(
+                                        rawChapters = (current.chapters + containerChapters).map {
+                                            RawChapter(it.id, it.title, it.startTimeMs, it.endTimeMs)
+                                        },
+                                        videoDurationMs = activeDur
+                                    )
+                                    resultChapters = combined
+                                    current.copy(chapters = combined)
+                                } else current
+                            }
+                            resultChapters
+                        } else emptyList()
+
+                        persistChapterCache(video, activeDur ?: 0L, normalized)
+                    } catch (e: Throwable) {
+                        logger.w(TAG, "Failed extracting container chapters: ${e.message}")
                     }
-                } catch (e: Throwable) {
-                    logger.w(TAG, "Failed extracting container chapters: ${e.message}")
+                }
+            }
+
+            // Pre-warm coarse timeline seek previews on low priority after startup decode settles
+            coarsePrefetchJob?.cancel()
+            coarsePrefetchJob = playerScope.launch {
+                delay(1500L)
+                if (_state.value.currentVideo?.id == video.id) {
+                    val dur = _playbackPosition.value.durationMs.takeIf { it > 0 } ?: video.durationMs
+                    if (dur >= 20_000L) {
+                        seekPreviewLoader.prefetchCoarseTimeline(video.id, Uri.parse(video.uri), dur)
+                    }
                 }
             }
 
@@ -498,6 +571,10 @@ class PlayerManager @Inject constructor(
     }
 
     private fun buildMediaItem(video: Video, externalSubtitles: List<MediaItem.SubtitleConfiguration> = emptyList()): MediaItem {
+        val baseKey = "${video.id}:${video.uri}:${video.mimeType}"
+        if (externalSubtitles.isEmpty()) {
+            baseMediaItemCache.get(baseKey)?.let { return it }
+        }
         var uri = if (video.uri.startsWith("/")) {
             Uri.fromFile(java.io.File(video.uri))
         } else {
@@ -570,7 +647,11 @@ class PlayerManager @Inject constructor(
             builder.setSubtitleConfigurations(externalSubtitles)
         }
 
-        return builder.build()
+        val item = builder.build()
+        if (externalSubtitles.isEmpty()) {
+            baseMediaItemCache.put("${video.id}:${video.uri}:${video.mimeType}", item)
+        }
+        return item
     }
 
     override fun pause() {
@@ -1026,9 +1107,37 @@ class PlayerManager @Inject constructor(
     override fun selectSubtitleTrack(trackId: String?) {
         logger.d(TAG, "selectSubtitleTrack: $trackId")
         userDisabledSubtitlesForSession = (trackId == null)
+        userSelectedSubtitleTrackForSession = trackId
+        val isExternalTrack = trackId == EXTERNAL_SUB_TRACK_ID ||
+            (trackId != null && trackId.contains(EXTERNAL_SUB_TRACK_ID))
+        if (!isExternalTrack) {
+            hasSavedExternalSubtitleForSession = false
+        }
         trackManager.selectTrack(exoPlayer, C.TRACK_TYPE_TEXT, trackId)
         _state.update {
             it.copy(playback = it.playback.copy(selectedSubtitleTrackId = trackId))
+        }
+        val currentVid = _state.value.currentVideo ?: return
+        playerScope.launch {
+            runCatching {
+                val existing = subtitlePreferenceDao.getPreferences(currentVid.id)
+                val extUri = if (isExternalTrack) {
+                    existing?.externalSubtitleUri ?: activeExternalSubtitles.lastOrNull()?.uri?.toString()
+                } else {
+                    null
+                }
+                subtitlePreferenceDao.upsertPreferences(
+                    existing?.copy(
+                        preferredSubtitleTrackId = trackId,
+                        externalSubtitleUri = extUri
+                    ) ?: SubtitlePreferenceEntity(
+                        videoId = currentVid.id,
+                        preferredSubtitleTrackId = trackId,
+                        subtitleDelayMs = _state.value.subtitleDelayMs,
+                        externalSubtitleUri = extUri
+                    )
+                )
+            }
         }
     }
 
@@ -1066,14 +1175,24 @@ class PlayerManager @Inject constructor(
 
     override fun addExternalSubtitle(uri: String, label: String, mimeType: String) {
         val currentVideo = _state.value.currentVideo ?: return
+        userDisabledSubtitlesForSession = false
+        hasSavedExternalSubtitleForSession = true
+        userSelectedSubtitleTrackForSession = EXTERNAL_SUB_TRACK_ID
+
         val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.parse(uri))
+            .setId(EXTERNAL_SUB_TRACK_ID)
             .setMimeType(mimeType)
             .setLabel(label)
             .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
             .build()
 
-        activeExternalSubtitles.removeAll { it.uri.toString() == uri }
+        activeExternalSubtitles.clear()
         activeExternalSubtitles.add(subConfig)
+
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .build()
 
         val currentPos = exoPlayer.currentPosition
         val newItem = buildMediaItem(currentVideo, activeExternalSubtitles.toList())
@@ -1084,10 +1203,10 @@ class PlayerManager @Inject constructor(
         playerScope.launch {
             try {
                 val existing = subtitlePreferenceDao.getPreferences(currentVideo.id)
-                val entity = existing?.copy(externalSubtitleUri = uri)
+                val entity = existing?.copy(externalSubtitleUri = uri, preferredSubtitleTrackId = EXTERNAL_SUB_TRACK_ID)
                     ?: SubtitlePreferenceEntity(
                         videoId = currentVideo.id,
-                        preferredSubtitleTrackId = null,
+                        preferredSubtitleTrackId = EXTERNAL_SUB_TRACK_ID,
                         subtitleDelayMs = _state.value.subtitleDelayMs,
                         externalSubtitleUri = uri
                     )
@@ -1317,14 +1436,29 @@ class PlayerManager @Inject constructor(
                 audioTrackInitializedForSession = true
             }
 
-            // Auto-enable subtitles if enabled in user settings and not explicitly turned off for this video
-            val desiredSubs = TrackSelectionPolicy.chooseSubtitleTrack(
-                available = subs,
-                currentlySelectedId = selectedSubs,
-                subtitlesEnabled = currentSettings.subtitlesEnabled,
-                userDisabledForSession = userDisabledSubtitlesForSession,
-                preferredLanguage = currentSettings.preferredSubtitleLanguage
-            )
+            // Restore external downloaded/picked subtitle if active, otherwise apply user/settings selection
+            val activeExtLabel = activeExternalSubtitles.lastOrNull()?.label
+            val matchedExternalTrack = if (hasSavedExternalSubtitleForSession && !userDisabledSubtitlesForSession) {
+                subs.firstOrNull {
+                    it.id == EXTERNAL_SUB_TRACK_ID ||
+                        it.id.contains(EXTERNAL_SUB_TRACK_ID) ||
+                        (!activeExtLabel.isNullOrBlank() && it.label == activeExtLabel)
+                }
+            } else null
+
+            val desiredSubs = when {
+                userDisabledSubtitlesForSession -> null
+                matchedExternalTrack != null -> matchedExternalTrack.id
+                userSelectedSubtitleTrackForSession != null && subs.any { it.id == userSelectedSubtitleTrackForSession } ->
+                    userSelectedSubtitleTrackForSession
+                else -> TrackSelectionPolicy.chooseSubtitleTrack(
+                    available = subs,
+                    currentlySelectedId = selectedSubs,
+                    subtitlesEnabled = currentSettings.subtitlesEnabled,
+                    userDisabledForSession = userDisabledSubtitlesForSession,
+                    preferredLanguage = currentSettings.preferredSubtitleLanguage
+                )
+            }
             if (desiredSubs != selectedSubs) {
                 trackManager.selectTrack(exoPlayer, C.TRACK_TYPE_TEXT, desiredSubs)
                 selectedSubs = desiredSubs
@@ -1349,11 +1483,7 @@ class PlayerManager @Inject constructor(
 
             var isHdrVideo = false
             var isUnsupportedDvProfile5 = false
-            val hasDvHardware = try {
-                MediaCodecUtil.getDecoderInfos(MimeTypes.VIDEO_DOLBY_VISION, false, false).isNotEmpty()
-            } catch (e: Throwable) {
-                false
-            }
+            val hasDvHardware = hasDolbyVisionHardware
 
             for (group in tracks.groups) {
                 if (group.type == C.TRACK_TYPE_VIDEO) {
@@ -1531,4 +1661,84 @@ class PlayerManager @Inject constructor(
             }
         }
     }
+
+    private fun resolveSubtitleDisplayName(subUri: Uri): String {
+        if (subUri.scheme == "content") {
+            runCatching {
+                context.contentResolver.query(
+                    subUri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) {
+                            val name = cursor.getString(idx)
+                            if (!name.isNullOrBlank()) return name
+                        }
+                    }
+                }
+            }
+        }
+        return subUri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':').orEmpty()
+    }
+
+    private fun decodeCachedChaptersIfFresh(
+        row: VideoChapterCacheEntity?,
+        video: Video
+    ): List<MediaChapter>? {
+        if (row == null || video.dateModifiedSeconds <= 0L) return null
+        if (row.dateModifiedSeconds != video.dateModifiedSeconds) return null
+        return runCatching {
+            ChapterCacheJson.decodeFromString<List<CachedChapterDto>>(row.chaptersJson).map { dto ->
+                val type = runCatching { ChapterType.valueOf(dto.type) }.getOrDefault(ChapterType.REGULAR)
+                MediaChapter(
+                    id = dto.id,
+                    title = dto.title,
+                    startTimeMs = dto.startTimeMs,
+                    endTimeMs = dto.endTimeMs,
+                    type = type
+                )
+            }
+        }.getOrNull()
+    }
+
+    private suspend fun persistChapterCache(
+        video: Video,
+        durationMs: Long,
+        chapters: List<MediaChapter>
+    ) {
+        if (video.dateModifiedSeconds <= 0L) return
+        runCatching {
+            val encoded = ChapterCacheJson.encodeToString(
+                chapters.map { ch ->
+                    CachedChapterDto(
+                        id = ch.id,
+                        title = ch.title,
+                        startTimeMs = ch.startTimeMs,
+                        endTimeMs = ch.endTimeMs,
+                        type = ch.type.name
+                    )
+                }
+            )
+            videoChapterCacheDao.upsert(
+                VideoChapterCacheEntity(
+                    videoId = video.id,
+                    dateModifiedSeconds = video.dateModifiedSeconds,
+                    durationMs = durationMs,
+                    chaptersJson = encoded,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+    }
 }
+
+private data class Tuple4<A, B, C, D>(
+    val first: A,
+    val second: B,
+    val third: C,
+    val fourth: D
+)

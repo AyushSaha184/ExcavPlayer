@@ -2,9 +2,12 @@ package com.excavplayer.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import com.excavplayer.ui.theme.rememberSystemReducedMotion
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -52,10 +55,12 @@ fun UpdateDialog(
         onDismiss()
     }
 
+    val reducedMotion = rememberSystemReducedMotion()
+
     AnimatedVisibility(
         visible = isVisible,
-        enter = fadeIn(tween(140)),
-        exit = fadeOut(tween(100)),
+        enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(140)),
+        exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(100)),
         modifier = Modifier
             .fillMaxSize()
             .zIndex(100f)

@@ -36,4 +36,5 @@ interface SettingsRepository {
     suspend fun updateHdrBrightness(enabled: Boolean)
     suspend fun updateLiquidGlassEnabled(enabled: Boolean)
     suspend fun updateRemoveDynamicBlur(enabled: Boolean)
+    suspend fun updateRemoveAllAnimations(enabled: Boolean)
 }

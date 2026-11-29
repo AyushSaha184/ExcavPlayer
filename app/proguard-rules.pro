@@ -27,6 +27,8 @@
 -keep class com.excavplayer.data.database.dao.** { *; }
 -keep class com.excavplayer.update.GitHubRelease { *; }
 -keep class com.excavplayer.update.GitHubAsset { *; }
+-keep class com.excavplayer.subtitles.OnlineSubtitleResult** { *; }
+-keep class com.excavplayer.player.core.CachedChapterDto** { *; }
 
 # -----------------------------------------------------------------------------
 # Dagger / Hilt

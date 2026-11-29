@@ -4,6 +4,7 @@ import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -12,9 +13,15 @@ import android.util.LruCache
 import com.excavplayer.core.coroutine.DispatcherProvider
 import com.excavplayer.core.logging.AppLogger
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -33,10 +40,22 @@ class SeekPreviewLoader @Inject constructor(
         private const val TARGET_WIDTH = 256
         private const val TARGET_HEIGHT = 144
         private const val MAX_CACHE_ENTRIES = 180
+        private const val DISK_CACHE_DIR = "seek_previews_v1"
+        private const val MAX_DISK_CACHE_BYTES = 48L * 1024 * 1024
+        private const val JPEG_QUALITY = 78
     }
+
+    private val diskCacheScope = CoroutineScope(SupervisorJob() + dispatchers.io)
+    private var lastPruneTimeMs = 0L
 
     private val memoryCache = object : LruCache<String, Bitmap>(MAX_CACHE_ENTRIES) {
         override fun sizeOf(key: String, value: Bitmap): Int = 1
+    }
+
+    private val diskCacheDir: File by lazy {
+        File(context.cacheDir, DISK_CACHE_DIR).apply {
+            if (!exists()) mkdirs()
+        }
     }
 
     // Set of cache keys that failed extraction to prevent tight retry loops
@@ -124,9 +143,19 @@ class SeekPreviewLoader @Inject constructor(
         memoryCache.get(key)?.let { return@withContext it }
         if (failedKeys.contains(key)) return@withContext null
 
+        // L2 Disk cache lookup before spinning up MediaMetadataRetriever
+        loadFromDiskCache(key)?.let { diskBitmap ->
+            memoryCache.put(key, diskBitmap)
+            return@withContext diskBitmap
+        }
+
         retrieverMutex.withLock {
-            // Re-check cache after acquiring lock
+            // Re-check caches after acquiring lock
             memoryCache.get(key)?.let { return@withContext it }
+            loadFromDiskCache(key)?.let { diskBitmap ->
+                memoryCache.put(key, diskBitmap)
+                return@withContext diskBitmap
+            }
             if (failedKeys.contains(key)) return@withContext null
 
             try {
@@ -185,6 +214,7 @@ class SeekPreviewLoader @Inject constructor(
                     }
 
                     memoryCache.put(key, finalBitmap)
+                    saveToDiskCacheAsync(key, finalBitmap)
                     finalBitmap
                 } else {
                     failedKeys.add(key)
@@ -223,6 +253,82 @@ class SeekPreviewLoader @Inject constructor(
         }
         if (nextMs <= durationMs) {
             loadPreview(videoId, uri, nextMs, durationMs)
+        }
+    }
+
+    /**
+     * Pre-warms a few coarse storyboard buckets when playback starts so initial scrub ticks hit cache.
+     */
+    suspend fun prefetchCoarseTimeline(
+        videoId: String,
+        uri: Uri,
+        durationMs: Long
+    ) = withContext(dispatchers.io) {
+        if (durationMs < 20_000L || videoId.isBlank()) return@withContext
+        val fractions = listOf(0.05f, 0.25f, 0.50f, 0.75f)
+        for (frac in fractions) {
+            val targetMs = (durationMs * frac).toLong()
+            val bucket = targetMs / BUCKET_MS
+            val key = "$videoId:$bucket"
+            if (memoryCache.get(key) != null || diskFileForKey(key).exists()) continue
+            loadPreview(videoId, uri, targetMs, durationMs)
+        }
+    }
+
+    internal fun diskFileForKey(key: String): File {
+        val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
+        val hex = digest.take(16).joinToString("") { "%02x".format(it) }
+        return File(diskCacheDir, "$hex.jpg")
+    }
+
+    private fun loadFromDiskCache(key: String): Bitmap? {
+        return runCatching {
+            val file = diskFileForKey(key)
+            if (!file.exists() || file.length() <= 0L) return null
+            file.setLastModified(System.currentTimeMillis())
+            val opts = BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+        }.getOrNull()
+    }
+
+    private fun saveToDiskCacheAsync(key: String, bitmap: Bitmap) {
+        val copy = runCatching {
+            if (!bitmap.isRecycled) bitmap.copy(Bitmap.Config.RGB_565, false) else null
+        }.getOrNull() ?: return
+
+        diskCacheScope.launch {
+            try {
+                val target = diskFileForKey(key)
+                if (!target.exists()) {
+                    FileOutputStream(target).use { out ->
+                        copy.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+                    }
+                    pruneDiskCacheIfNeeded()
+                }
+            } catch (e: Throwable) {
+                logger.d(TAG, "Failed saving seek preview to disk: ${e.message}")
+            } finally {
+                if (!copy.isRecycled) copy.recycle()
+            }
+        }
+    }
+
+    private fun pruneDiskCacheIfNeeded() {
+        val now = System.currentTimeMillis()
+        if (now - lastPruneTimeMs < 30_000L) return
+        lastPruneTimeMs = now
+
+        val files = diskCacheDir.listFiles() ?: return
+        var totalBytes = files.sumOf { it.length() }
+        if (totalBytes <= MAX_DISK_CACHE_BYTES) return
+
+        val targetBytes = (MAX_DISK_CACHE_BYTES * 0.75).toLong()
+        for (file in files.sortedBy { it.lastModified() }) {
+            if (totalBytes <= targetBytes) break
+            val size = file.length()
+            if (file.delete()) totalBytes -= size
         }
     }
 

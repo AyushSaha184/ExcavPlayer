@@ -1,7 +1,6 @@
 package com.excavplayer.player.chapters
 
 import android.content.Context
-import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.Metadata
 import androidx.media3.common.Tracks
@@ -12,10 +11,8 @@ import androidx.media3.extractor.metadata.id3.CommentFrame
 import androidx.media3.extractor.metadata.id3.TextInformationFrame
 import androidx.media3.extractor.metadata.vorbis.VorbisComment
 import com.excavplayer.core.logging.AppLogger
-import com.excavplayer.domain.model.ChapterType
 import com.excavplayer.domain.model.MediaChapter
 import dagger.hilt.android.qualifiers.ApplicationContext
-import io.github.anilbeesetti.nextlib.mediainfo.MediaInfoBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -39,95 +36,81 @@ class ChapterExtractor @Inject constructor(
     companion object {
         private const val TAG = "ChapterExtractor"
         private const val MAX_CHAPTERS_LIMIT = 500
+        private const val DEDUP_THRESHOLD_MS = 500L
+        private val GENERIC_TITLE_REGEX = Regex("""^chapter\s*\d+$""", RegexOption.IGNORE_CASE)
     }
 
     /**
-     * Extracts chapters from media container using NextPlayer's FFmpeg native MediaInfoBuilder,
-     * or external sidecar files (.chp, .chapters.txt, .chapters.xml).
+     * Extracts chapters directly from container binary structures (Matroska/WebM EBML
+     * or MP4/M4V/MOV `chpl` + `tref/chap` chapter tracks), or adjacent sidecar files.
      */
-    suspend fun extractFromUri(uriString: String, videoDurationMs: Long? = null): List<MediaChapter> = withContext(Dispatchers.IO) {
-        val rawLocalPath = when {
-            uriString.startsWith("file://", ignoreCase = true) -> uriString.substring(7)
-            uriString.startsWith("/") -> uriString
-            else -> null
-        }
-        val localPath = rawLocalPath?.let { raw ->
-            try {
-                java.net.URLDecoder.decode(raw, StandardCharsets.UTF_8.name())
-            } catch (_: Throwable) {
-                raw
-            }
-        }
+    suspend fun extractFromUri(uriString: String, videoDurationMs: Long? = null): List<MediaChapter> =
+        withContext(Dispatchers.IO) {
+            val localPath = resolveLocalPath(uriString)
 
-        // 1. Check sidecar files if local path exists
-        if (localPath != null) {
-            try {
-                val mediaFile = File(localPath)
-                if (mediaFile.exists()) {
-                    val parent = mediaFile.parentFile
-                    val baseName = mediaFile.nameWithoutExtension
-                    val candidateExtensions = listOf(".chapters.txt", ".chp", ".chapters.xml")
-                    for (ext in candidateExtensions) {
-                        val sidecar = File(parent, "$baseName$ext")
-                        if (sidecar.exists() && sidecar.isFile && sidecar.length() > 0) {
-                            val content = sidecar.readText(StandardCharsets.UTF_8)
-                            val sidecarChapters = parseSidecarChapters(content, videoDurationMs)
-                            if (sidecarChapters.isNotEmpty()) {
-                                logger.i(TAG, "Loaded ${sidecarChapters.size} chapters from sidecar file: ${sidecar.name}")
-                                return@withContext sidecarChapters
-                            }
-                        }
-                    }
+            // 1. Check adjacent sidecar files for local paths
+            if (localPath != null) {
+                val sidecarChapters = loadSidecarChapters(localPath, videoDurationMs)
+                if (sidecarChapters.isNotEmpty()) {
+                    return@withContext sidecarChapters
                 }
-            } catch (e: Throwable) {
-                logger.d(TAG, "Sidecar chapter check skipped: ${e.message}")
+            }
+
+            // 2. Parse container directly over SeekableSource (local path or SAF/MediaStore content:// FD)
+            val source = SeekableSourceOpener.open(context, uriString, localPath) ?: return@withContext emptyList()
+            source.use { seekable ->
+                val raw = extractFromSeekable(seekable, uriHint = localPath ?: uriString)
+                if (raw.isNotEmpty()) {
+                    val normalized = sanitizeAndNormalize(raw, videoDurationMs)
+                    logger.i(TAG, "Extracted ${normalized.size} container chapters for $uriString")
+                    normalized
+                } else {
+                    emptyList()
+                }
             }
         }
 
-        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return@withContext emptyList()
-
-        // 2. NextPlayer FFmpeg extraction via MediaInfoBuilder (MKV, MP4, WebM, etc.)
-        val mediaInfo = runCatching {
-            MediaInfoBuilder().from(context, uri).build()
-        }.onFailure { e ->
-            logger.d(TAG, "MediaInfoBuilder chapter extraction failed: ${e.message}")
-        }.getOrNull()
-
-        val ffmpegChapters = try {
-            mediaInfo?.chapters?.mapIndexed { i, ch ->
-                RawChapter(
-                    id = "chap_${ch.index}_$i",
-                    title = ch.title.orEmpty(),
-                    startTimeMs = ch.start,
-                    endTimeMs = ch.end
-                )
-            }.orEmpty()
-        } finally {
-            try {
-                mediaInfo?.release()
-            } catch (e: Throwable) {
-                logger.d(TAG, "Failed releasing MediaInfo: ${e.message}")
+    internal fun extractFromSeekable(source: SeekableSource, uriHint: String = ""): List<RawChapter> {
+        val ext = uriHint.substringAfterLast('.', "").lowercase()
+        val parsed = when {
+            MatroskaChapterParser.looksLikeEbml(source) || ext in setOf("mkv", "mka", "webm") -> {
+                val mkv = runCatching { MatroskaChapterParser.parse(source) }.getOrElse {
+                    logger.d(TAG, "Matroska chapter parse failed: ${it.message}")
+                    emptyList()
+                }
+                if (mkv.isNotEmpty()) mkv else tryMp4Fallback(source)
             }
+            Mp4ChapterParser.looksLikeIsoBmff(source) || ext in setOf("mp4", "m4v", "m4a", "mov", "3gp") -> {
+                val mp4 = runCatching { Mp4ChapterParser.parse(source) }.getOrElse {
+                    logger.d(TAG, "MP4 chapter parse failed: ${it.message}")
+                    emptyList()
+                }
+                if (mp4.isNotEmpty()) mp4 else tryMkvFallback(source)
+            }
+            else -> emptyList()
         }
-
-        if (ffmpegChapters.isNotEmpty()) {
-            logger.i(TAG, "Extracted ${ffmpegChapters.size} chapters via NextPlayer FFmpeg MediaInfo")
-            return@withContext sanitizeAndNormalize(ffmpegChapters, videoDurationMs)
-        }
-
-        emptyList()
+        return parsed
     }
 
+    private fun tryMp4Fallback(source: SeekableSource): List<RawChapter> =
+        if (Mp4ChapterParser.looksLikeIsoBmff(source)) {
+            runCatching { Mp4ChapterParser.parse(source) }.getOrDefault(emptyList())
+        } else emptyList()
+
+    private fun tryMkvFallback(source: SeekableSource): List<RawChapter> =
+        if (MatroskaChapterParser.looksLikeEbml(source)) {
+            runCatching { MatroskaChapterParser.parse(source) }.getOrDefault(emptyList())
+        } else emptyList()
+
     /**
-     * Extracts dynamic chapters from Media3 player tracks (following NextPlayer's ChaptersState approach).
+     * Extracts dynamic chapters exposed by Media3 Tracks metadata (ID3 ChapterFrame, Vorbis comments).
      */
     fun extractFromTracks(tracks: Tracks, videoDurationMs: Long? = null): List<MediaChapter> {
         val raw = mutableListOf<RawChapter>()
         for (group in tracks.groups) {
             val mediaTrackGroup = group.mediaTrackGroup
             for (i in 0 until mediaTrackGroup.length) {
-                val format = mediaTrackGroup.getFormat(i)
-                val metadata = format.metadata ?: continue
+                val metadata = mediaTrackGroup.getFormat(i).metadata ?: continue
                 raw.addAll(extractRawFromMetadata(metadata))
             }
         }
@@ -135,328 +118,215 @@ class ChapterExtractor @Inject constructor(
     }
 
     /**
-     * Extracts chapters from Media3 Metadata (ID3 ChapterFrame, Vorbis comments, etc.).
+     * Extracts dynamic chapters from Media3 Metadata callbacks.
      */
     fun extractFromMetadata(metadata: Metadata, videoDurationMs: Long? = null): List<MediaChapter> {
         val raw = extractRawFromMetadata(metadata)
         val normalized = sanitizeAndNormalize(raw, videoDurationMs)
         if (normalized.isNotEmpty()) {
-            logger.i(TAG, "Extracted ${normalized.size} normalized chapters from metadata")
+            logger.i(TAG, "Extracted ${normalized.size} chapters from metadata")
         }
         return normalized
     }
 
+    fun parseSidecarChapters(content: String, videoDurationMs: Long? = null): List<MediaChapter> {
+        return sanitizeAndNormalize(SidecarChapterParser.parse(content), videoDurationMs)
+    }
+
+    fun parseTimestampMs(raw: String): Long? = SidecarChapterParser.parseTimestampMs(raw)
+
+    fun sanitizeAndNormalize(rawChapters: List<RawChapter>, videoDurationMs: Long? = null): List<MediaChapter> {
+        if (rawChapters.isEmpty()) return emptyList()
+
+        val validDuration = videoDurationMs?.takeIf { it > 0L }
+        val filtered = rawChapters
+            .filter { it.startTimeMs >= 0L }
+            .filter { validDuration == null || it.startTimeMs < validDuration }
+            .sortedWith(compareBy<RawChapter> { it.startTimeMs }.thenByDescending { titleSpecificityScore(it.title) })
+
+        if (filtered.isEmpty()) return emptyList()
+
+        val deduped = mutableListOf<RawChapter>()
+        for (candidate in filtered) {
+            val existingIndex = deduped.indexOfLast { kotlin.math.abs(candidate.startTimeMs - it.startTimeMs) < DEDUP_THRESHOLD_MS }
+            if (existingIndex >= 0) {
+                val existing = deduped[existingIndex]
+                val bestTitle = if (titleSpecificityScore(candidate.title) > titleSpecificityScore(existing.title)) {
+                    candidate.title
+                } else {
+                    existing.title
+                }
+                val bestEnd = maxOf(existing.endTimeMs, candidate.endTimeMs)
+                deduped[existingIndex] = existing.copy(
+                    title = bestTitle,
+                    startTimeMs = minOf(existing.startTimeMs, candidate.startTimeMs),
+                    endTimeMs = bestEnd
+                )
+            } else {
+                deduped.add(candidate)
+            }
+        }
+
+        val capped = deduped.take(MAX_CHAPTERS_LIMIT)
+        val normalized = ArrayList<MediaChapter>(capped.size)
+
+        for (i in capped.indices) {
+            val current = capped[i]
+            val nextStart = capped.getOrNull(i + 1)?.startTimeMs
+            val resolvedEnd = when {
+                nextStart != null && (current.endTimeMs <= current.startTimeMs || current.endTimeMs > nextStart) -> nextStart
+                current.endTimeMs > current.startTimeMs -> {
+                    if (validDuration != null) minOf(current.endTimeMs, validDuration) else current.endTimeMs
+                }
+                nextStart != null -> nextStart
+                validDuration != null -> validDuration
+                else -> current.startTimeMs
+            }
+
+            val cleanTitle = sanitizeTitle(current.title, i)
+            val stableId = current.id.ifBlank { "chap_${i}_${current.startTimeMs}" }
+            normalized.add(
+                MediaChapter(
+                    id = stableId,
+                    title = cleanTitle,
+                    startTimeMs = current.startTimeMs,
+                    endTimeMs = resolvedEnd
+                )
+            )
+        }
+        return normalized
+    }
+
+    private fun sanitizeTitle(rawTitle: String, index: Int): String {
+        val noControl = rawTitle
+            .replace(Regex("""[\u0000-\u001F\u007F\uFFFD]"""), " ")
+            .trim()
+            .trim('?', '-', '–', '—')
+            .trim()
+        val hasAlphanumeric = noControl.any { it.isLetterOrDigit() }
+        return if (hasAlphanumeric) noControl else "Chapter ${index + 1}"
+    }
+
+    private fun titleSpecificityScore(title: String): Int {
+        val clean = title.trim()
+        return when {
+            clean.isEmpty() -> 0
+            GENERIC_TITLE_REGEX.matches(clean) -> 1
+            else -> 2
+        }
+    }
+
     private fun extractRawFromMetadata(metadata: Metadata): List<RawChapter> {
-        val rawChapters = mutableListOf<RawChapter>()
-        val vorbisTimeMap = mutableMapOf<String, Long>()
-        val vorbisEndTimeMap = mutableMapOf<String, Long>()
-        val vorbisNameMap = mutableMapOf<String, String>()
+        val chapters = mutableListOf<RawChapter>()
+        val vorbisStarts = mutableMapOf<String, Long>()
+        val vorbisNames = mutableMapOf<String, String>()
 
         for (i in 0 until metadata.length()) {
             when (val entry = metadata.get(i)) {
                 is ChapterFrame -> {
-                    var title = entry.chapterId.orEmpty()
+                    var title = ""
                     for (j in 0 until entry.subFrameCount) {
-                        when (val sub = entry.getSubFrame(j)) {
-                            is TextInformationFrame -> {
-                                val text = sub.values.firstOrNull()
-                                if (!text.isNullOrBlank()) {
-                                    title = text
-                                    break
-                                }
+                        val sub = entry.getSubFrame(j)
+                        when {
+                            sub is TextInformationFrame && sub.values.isNotEmpty() -> {
+                                title = sub.values.first().trim()
+                                break
                             }
-                            is CommentFrame -> {
-                                if (sub.text.isNotBlank()) {
-                                    title = sub.text
-                                    break
-                                }
+                            sub is CommentFrame && sub.text.isNotBlank() && title.isBlank() -> {
+                                title = sub.text.trim()
                             }
                         }
                     }
-                    rawChapters.add(
-                        RawChapter(
-                            id = "chap_${entry.chapterId}_$i",
-                            title = title,
-                            startTimeMs = entry.startTimeMs.toLong(),
-                            endTimeMs = entry.endTimeMs.toLong()
-                        )
-                    )
-                }
-
-                is ChapterTocFrame -> {
-                    logger.d(TAG, "Found ChapterTocFrame: ${entry.elementId}")
-                }
-
-                is VorbisComment -> {
-                    val key = entry.key.uppercase().trim()
-                    val value = entry.value.trim()
-                    parseVorbisChapterTag(key, value, vorbisTimeMap, vorbisEndTimeMap, vorbisNameMap)
-                }
-
-                is TextInformationFrame -> {
-                    val desc = entry.description?.uppercase()?.trim().orEmpty()
-                    val value = entry.values.firstOrNull()?.trim().orEmpty()
-                    if (desc.startsWith("CHAPTER") && value.isNotEmpty()) {
-                        parseVorbisChapterTag(desc, value, vorbisTimeMap, vorbisEndTimeMap, vorbisNameMap)
-                    }
-                }
-
-                is CommentFrame -> {
-                    val desc = entry.description?.uppercase()?.trim().orEmpty()
-                    val text = entry.text?.trim().orEmpty()
-                    if (desc.startsWith("CHAPTER") && text.isNotEmpty()) {
-                        parseVorbisChapterTag(desc, text, vorbisTimeMap, vorbisEndTimeMap, vorbisNameMap)
-                    }
-                }
-            }
-        }
-
-        for ((chapterNum, startMs) in vorbisTimeMap) {
-            val title = vorbisNameMap[chapterNum] ?: "Chapter $chapterNum"
-            val endMs = vorbisEndTimeMap[chapterNum] ?: -1L
-            rawChapters.add(
-                RawChapter(
-                    id = "vorbis_$chapterNum",
-                    title = title,
-                    startTimeMs = startMs,
-                    endTimeMs = endMs
-                )
-            )
-        }
-
-        return rawChapters
-    }
-
-    /**
-     * Parses external sidecar chapter text in YouTube/timestamp or OGG/Vorbis format.
-     */
-    fun parseSidecarChapters(content: String, videoDurationMs: Long? = null): List<MediaChapter> {
-        val rawChapters = mutableListOf<RawChapter>()
-        val lines = content.lines().map { it.trim() }.filter { it.isNotEmpty() }
-
-        val isVorbis = lines.any { it.startsWith("CHAPTER", ignoreCase = true) && it.contains("=") }
-        if (isVorbis) {
-            val vorbisTimeMap = mutableMapOf<String, Long>()
-            val vorbisEndTimeMap = mutableMapOf<String, Long>()
-            val vorbisNameMap = mutableMapOf<String, String>()
-
-            for (line in lines) {
-                val eqIdx = line.indexOf('=')
-                if (eqIdx != -1) {
-                    val key = line.substring(0, eqIdx).trim()
-                    val value = line.substring(eqIdx + 1).trim()
-                    parseVorbisChapterTag(key, value, vorbisTimeMap, vorbisEndTimeMap, vorbisNameMap)
-                }
-            }
-
-            for ((chapterNum, startMs) in vorbisTimeMap) {
-                val title = vorbisNameMap[chapterNum] ?: "Chapter $chapterNum"
-                val endMs = vorbisEndTimeMap[chapterNum] ?: -1L
-                rawChapters.add(
-                    RawChapter(
-                        id = "sidecar_vorbis_$chapterNum",
-                        title = title,
-                        startTimeMs = startMs,
-                        endTimeMs = endMs
-                    )
-                )
-            }
-        } else {
-            val timestampRegex = Regex("""^[\[\(]?(\d{1,2}:\d{2}(?::\d{2})?(?:\.\d{1,3})?)[\]\)]?[\s\-:]+(.*)$""")
-            var index = 1
-            for (line in lines) {
-                val match = timestampRegex.find(line)
-                if (match != null) {
-                    val timeStr = match.groupValues[1]
-                    val title = match.groupValues[2].trim(' ', '-', ':')
-                    val timeMs = parseTimestampMs(timeStr)
-                    if (timeMs != null) {
-                        rawChapters.add(
+                    val startMs = entry.startTimeMs.toLong()
+                    val endMs = if (entry.endTimeMs > entry.startTimeMs) entry.endTimeMs.toLong() else -1L
+                    if (startMs >= 0L) {
+                        chapters.add(
                             RawChapter(
-                                id = "sidecar_ts_${index++}",
+                                id = entry.chapterId,
                                 title = title,
-                                startTimeMs = timeMs
+                                startTimeMs = startMs,
+                                endTimeMs = endMs
                             )
                         )
                     }
                 }
-            }
-        }
-
-        return sanitizeAndNormalize(rawChapters, videoDurationMs)
-    }
-
-    /**
-     * Comprehensive validation, deduplication, duration bounds checking, and title sanitization.
-     */
-    fun sanitizeAndNormalize(
-        rawChapters: List<RawChapter>,
-        videoDurationMs: Long? = null
-    ): List<MediaChapter> {
-        if (rawChapters.isEmpty()) return emptyList()
-
-        val validStart = rawChapters
-            .filter { it.startTimeMs >= 0L }
-            .take(MAX_CHAPTERS_LIMIT)
-        if (validStart.isEmpty()) return emptyList()
-
-        val sorted = validStart.sortedBy { it.startTimeMs }
-
-        val deduplicated = mutableListOf<RawChapter>()
-        for (chapter in sorted) {
-            val last = deduplicated.lastOrNull()
-            if (last == null || (chapter.startTimeMs - last.startTimeMs) >= 500L) {
-                deduplicated.add(chapter)
-            } else {
-                val lastTitle = last.title.trim()
-                val newTitle = chapter.title.trim()
-                val preferredTitle = when {
-                    lastTitle.isBlank() -> newTitle
-                    newTitle.isBlank() -> lastTitle
-                    lastTitle.startsWith("Chapter ", ignoreCase = true) && !newTitle.startsWith("Chapter ", ignoreCase = true) -> newTitle
-                    else -> lastTitle
+                is VorbisComment -> {
+                    val key = entry.key.uppercase()
+                    if (key.startsWith("CHAPTER")) {
+                        val suffix = key.removePrefix("CHAPTER")
+                        if (suffix.endsWith("NAME")) {
+                            val idx = suffix.removeSuffix("NAME")
+                            vorbisNames[idx] = entry.value.trim()
+                        } else {
+                            SidecarChapterParser.parseTimestampMs(entry.value)?.let { ms ->
+                                vorbisStarts[suffix] = ms
+                            }
+                        }
+                    }
                 }
-                val preferredId = if (last.id.isBlank() && chapter.id.isNotBlank()) chapter.id else last.id
-                deduplicated[deduplicated.lastIndex] = RawChapter(
-                    id = preferredId,
-                    title = preferredTitle,
-                    startTimeMs = minOf(last.startTimeMs, chapter.startTimeMs),
-                    endTimeMs = maxOf(last.endTimeMs, chapter.endTimeMs)
-                )
+                is ChapterTocFrame -> {
+                    for (j in 0 until entry.subFrameCount) {
+                        val sub = entry.getSubFrame(j)
+                        if (sub is ChapterFrame) {
+                            val subTitle = (0 until sub.subFrameCount)
+                                .mapNotNull { idx -> (sub.getSubFrame(idx) as? TextInformationFrame)?.values?.firstOrNull()?.trim() }
+                                .firstOrNull().orEmpty()
+                            val startMs = sub.startTimeMs.toLong()
+                            val endMs = if (sub.endTimeMs > sub.startTimeMs) sub.endTimeMs.toLong() else -1L
+                            if (startMs >= 0L) {
+                                chapters.add(RawChapter(sub.chapterId, subTitle, startMs, endMs))
+                            }
+                        }
+                    }
+                }
             }
         }
 
-        val totalDuration = videoDurationMs?.takeIf { it > 0 }
-        val result = mutableListOf<MediaChapter>()
-
-        for (i in 0 until deduplicated.size) {
-            val current = deduplicated[i]
-            val next = deduplicated.getOrNull(i + 1)
-
-            val start = current.startTimeMs
-            if (totalDuration != null && start >= totalDuration) {
-                continue
-            }
-
-            val nextStart = next?.startTimeMs
-            var end = current.endTimeMs
-
-            if (end <= start || end <= 0L || (nextStart != null && end > nextStart)) {
-                end = nextStart ?: (totalDuration ?: (start + 60_000L))
-            }
-
-            if (totalDuration != null && end > totalDuration) {
-                end = totalDuration
-            }
-
-            if (end <= start) {
-                end = if (nextStart != null && nextStart > start) nextStart else start + 1_000L
-            }
-
-            val fallbackIndex = result.size + 1
-            val sanitizedTitle = sanitizeTitle(current.title, fallbackIndex)
-            val type = MediaChapter.determineChapterType(sanitizedTitle)
-
-            result.add(
-                MediaChapter(
-                    id = current.id.ifBlank { "chap_${i}_$start" },
-                    title = sanitizedTitle,
-                    startTimeMs = start,
-                    endTimeMs = end,
-                    type = type
+        for ((idx, startMs) in vorbisStarts) {
+            chapters.add(
+                RawChapter(
+                    id = "vorbis_$idx",
+                    title = vorbisNames[idx].orEmpty(),
+                    startTimeMs = startMs
                 )
             )
         }
-
-        return result
+        return chapters
     }
 
-    fun sanitizeTitle(rawTitle: String, fallbackIndex: Int): String {
-        var cleaned = rawTitle
-            .replace("\uFFFD", "")
-            .replace(Regex("[\\x00-\\x1F\\x7F]"), "")
-            .trim()
-            .replace(Regex("\\s+"), " ")
+    private fun resolveLocalPath(uriString: String): String? {
+        val rawPath = when {
+            uriString.startsWith("file://", ignoreCase = true) -> uriString.substring(7)
+            uriString.startsWith("/") -> uriString
+            else -> null
+        } ?: return null
 
-        val meaningfulChars = cleaned.count { it.isLetterOrDigit() }
-        if (cleaned.isBlank() || meaningfulChars == 0) {
-            return "Chapter $fallbackIndex"
-        }
-
-        cleaned = cleaned.trim('?', ' ', '-', '_', ':', '.')
-        if (cleaned.isBlank() || cleaned.count { it.isLetterOrDigit() } == 0) {
-            return "Chapter $fallbackIndex"
-        }
-
-        return cleaned
+        return runCatching {
+            java.net.URLDecoder.decode(rawPath, StandardCharsets.UTF_8.name())
+        }.getOrDefault(rawPath)
     }
 
-    private fun parseVorbisChapterTag(
-        key: String,
-        value: String,
-        timeMap: MutableMap<String, Long>,
-        endTimeMap: MutableMap<String, Long>,
-        nameMap: MutableMap<String, String>
-    ) {
-        val upperKey = key.uppercase().trim()
-        if (upperKey.startsWith("CHAPTER") && !upperKey.endsWith("NAME")) {
-            if (upperKey.endsWith("END")) {
-                val num = upperKey.removePrefix("CHAPTER").removeSuffix("END")
-                parseTimestampMs(value)?.let { endTimeMap[num] = it }
-            } else {
-                val num = upperKey.removePrefix("CHAPTER").removeSuffix("TIME")
-                parseTimestampMs(value)?.let { timeMap[num] = it }
-            }
-        } else if (upperKey.startsWith("CHAPTER") && upperKey.endsWith("NAME")) {
-            val num = upperKey.removePrefix("CHAPTER").removeSuffix("NAME")
-            if (value.isNotBlank()) {
-                nameMap[num] = value
-            }
-        }
-    }
-
-    fun parseTimestampMs(timeStr: String): Long? {
-        val clean = timeStr.trim()
-        if (clean.isEmpty()) return null
-
-        val parts = clean.split(":")
+    private fun loadSidecarChapters(localPath: String, videoDurationMs: Long?): List<MediaChapter> {
         return try {
-            when (parts.size) {
-                3 -> {
-                    val hours = parts[0].toLong()
-                    val mins = parts[1].toLong()
-                    val secParts = parts[2].split(".")
-                    val secs = secParts[0].toLong()
-                    val millis = if (secParts.size > 1) {
-                        secParts[1].padEnd(3, '0').take(3).toLong()
-                    } else 0L
-                    (hours * 3600 + mins * 60 + secs) * 1000L + millis
-                }
-                2 -> {
-                    val mins = parts[0].toLong()
-                    val secParts = parts[1].split(".")
-                    val secs = secParts[0].toLong()
-                    val millis = if (secParts.size > 1) {
-                        secParts[1].padEnd(3, '0').take(3).toLong()
-                    } else 0L
-                    (mins * 60 + secs) * 1000L + millis
-                }
-                1 -> {
-                    if (clean.contains(".")) {
-                        val secParts = clean.split(".")
-                        val secs = secParts[0].toLong()
-                        val millis = if (secParts.size > 1) {
-                            secParts[1].padEnd(3, '0').take(3).toLong()
-                        } else 0L
-                        secs * 1000L + millis
-                    } else {
-                        clean.toLongOrNull()
+            val mediaFile = File(localPath)
+            if (!mediaFile.exists() || !mediaFile.isFile) return emptyList()
+            val parent = mediaFile.parentFile ?: return emptyList()
+            val baseName = mediaFile.nameWithoutExtension
+            val extensions = listOf(".chapters.txt", ".chp", ".chapters.xml", ".chapters.vtt")
+            for (ext in extensions) {
+                val sidecar = File(parent, "$baseName$ext")
+                if (sidecar.exists() && sidecar.isFile && sidecar.length() in 1L..1_048_576L) {
+                    val content = sidecar.readText(StandardCharsets.UTF_8)
+                    val parsed = parseSidecarChapters(content, videoDurationMs)
+                    if (parsed.isNotEmpty()) {
+                        logger.i(TAG, "Loaded ${parsed.size} chapters from sidecar ${sidecar.name}")
+                        return parsed
                     }
                 }
-                else -> null
             }
+            emptyList()
         } catch (_: Throwable) {
-            null
+            emptyList()
         }
     }
 }
