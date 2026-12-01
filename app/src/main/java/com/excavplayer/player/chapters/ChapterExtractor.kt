@@ -310,12 +310,21 @@ class ChapterExtractor @Inject constructor(
         if (!hasExplicitOutro) {
             val minOutroStartMs = maxOf((videoDurationMs * 0.65).toLong(), videoDurationMs - 900_000L)
             val maxOutroDurMs = if (videoDurationMs >= 2_400_000L) 900_000L else 300_000L
-            val candidateIndices = listOfNotNull(
-                updated.lastIndex.takeIf { it >= 1 },
-                (updated.lastIndex - 1).takeIf {
-                    it >= 1 && (updated.last().endTimeMs - updated.last().startTimeMs) <= 120_000L
-                }
-            )
+            val lastIdx = updated.lastIndex
+            val lastDur = if (lastIdx >= 0) updated[lastIdx].endTimeMs - updated[lastIdx].startTimeMs else 0L
+            val prevIdx = lastIdx - 1
+            val prevDur = if (prevIdx >= 1) updated[prevIdx].endTimeMs - updated[prevIdx].startTimeMs else 0L
+            // If the final chapter is a short post-credits scene / logo (<= 120s) and the preceding chapter
+            // looks like a full credit roll (longer than the final chapter and >= 60s), prefer the preceding chapter.
+            val preferPrevAsCredits = prevIdx >= 1 && lastDur <= 120_000L && prevDur >= 60_000L && prevDur > lastDur
+            val candidateIndices = if (preferPrevAsCredits) {
+                listOf(prevIdx, lastIdx)
+            } else {
+                listOfNotNull(
+                    lastIdx.takeIf { it >= 1 },
+                    prevIdx.takeIf { it >= 1 && lastDur <= 120_000L }
+                )
+            }
             for (idx in candidateIndices) {
                 val ch = updated[idx]
                 val segDur = ch.endTimeMs - ch.startTimeMs

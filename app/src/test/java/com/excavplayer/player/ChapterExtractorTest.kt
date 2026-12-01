@@ -50,6 +50,48 @@ class ChapterExtractorTest {
         assertEquals(ChapterType.RECAP, MediaChapter.determineChapterType("Episode Recap"))
         assertEquals(ChapterType.PREVIEW, MediaChapter.determineChapterType("Next Episode Preview"))
         assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("Chapter 1: The Encounter"))
+        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("Credits"))
+        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("End Credit"))
+        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("Rolling Credits"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("Post-Credits Scene"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("Mid-Credits Scene"))
+    }
+
+    @Test
+    fun testMultipleCreditsAndPostCreditsInSingleVideo() {
+        val raw = listOf(
+            RawChapter(id = "c1", title = "Part 1", startTimeMs = 0L, endTimeMs = 1_200_000L),
+            RawChapter(id = "c2", title = "Credits 1", startTimeMs = 1_200_000L, endTimeMs = 1_290_000L),
+            RawChapter(id = "c3", title = "Part 2", startTimeMs = 1_290_000L, endTimeMs = 2_400_000L),
+            RawChapter(id = "c4", title = "Main Credits", startTimeMs = 2_400_000L, endTimeMs = 2_520_000L),
+            RawChapter(id = "c5", title = "Post-Credits Scene", startTimeMs = 2_520_000L, endTimeMs = 2_580_000L),
+            RawChapter(id = "c6", title = "End Credits", startTimeMs = 2_580_000L, endTimeMs = 2_880_000L)
+        )
+
+        val normalized = extractor.sanitizeAndNormalize(raw, videoDurationMs = 2_880_000L)
+        val skippable = extractor.filterSkipSegments(normalized)
+
+        assertEquals(3, skippable.size)
+        assertEquals(listOf("Credits 1", "Main Credits", "End Credits"), skippable.map { it.title })
+        assertTrue(skippable.all { it.type == ChapterType.OUTRO })
+        assertEquals(1_290_000L, skippable[0].endTimeMs)
+        assertEquals(2_520_000L, skippable[1].endTimeMs)
+        assertEquals(2_880_000L, skippable[2].endTimeMs)
+    }
+
+    @Test
+    fun testGenericCreditsDetectedBeforePostCreditsScene() {
+        val raw = listOf(
+            RawChapter(id = "c1", title = "Chapter 1", startTimeMs = 0L, endTimeMs = 90_000L),
+            RawChapter(id = "c2", title = "Chapter 2", startTimeMs = 90_000L, endTimeMs = 2_400_000L),
+            RawChapter(id = "c3", title = "Chapter 3", startTimeMs = 2_400_000L, endTimeMs = 2_760_000L),
+            RawChapter(id = "c4", title = "Chapter 4", startTimeMs = 2_760_000L, endTimeMs = 2_820_000L)
+        )
+
+        val normalized = extractor.sanitizeAndNormalize(raw, videoDurationMs = 2_820_000L)
+        assertEquals(ChapterType.INTRO, normalized[0].type)
+        assertEquals(ChapterType.OUTRO, normalized[2].type)
+        assertEquals(ChapterType.REGULAR, normalized[3].type)
     }
 
     @Test
