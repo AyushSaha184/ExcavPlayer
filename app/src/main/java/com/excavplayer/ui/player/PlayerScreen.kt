@@ -91,6 +91,7 @@ import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -218,6 +219,7 @@ fun PlayerScreen(
     var gestureHudProgress by remember { mutableFloatStateOf(0f) }
     var gestureHudIcon by remember { mutableStateOf<ImageVector?>(null) }
     var gestureHudIsBoost by remember { mutableStateOf(false) }
+    var holdFastForwardActive by remember { mutableStateOf(false) }
 
     var doubleTapSeekSide by remember { mutableStateOf<DoubleTapSide?>(null) }
     var doubleTapSeekAccumulatedSeconds by remember { mutableIntStateOf(10) }
@@ -278,27 +280,55 @@ fun PlayerScreen(
         val isInMultiWindow = activity?.isInMultiWindowMode == true
         val isFullscreen = !isInMultiWindow && !isPip
         val shouldEnableHdr = state.isHdr && isFullscreen && settings.hdrBrightnessEnabled
-        DisposableEffect(shouldEnableHdr, activity) {
-            val window = activity?.window
-            if (window != null) {
-                window.colorMode = if (shouldEnableHdr) {
-                    ActivityInfo.COLOR_MODE_HDR
-                } else {
-                    ActivityInfo.COLOR_MODE_DEFAULT
+        val desiredHeadroom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM && state.isHdr && !shouldEnableHdr) 1.0f else 0.0f
+        val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+
+        val applyHdrSettings = remember(activity, activeSurfaceView, shouldEnableHdr, desiredHeadroom) {
+            {
+                val window = activity?.window
+                if (window != null) {
+                    window.colorMode = if (shouldEnableHdr) {
+                        ActivityInfo.COLOR_MODE_HDR
+                    } else {
+                        ActivityInfo.COLOR_MODE_DEFAULT
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                        window.setDesiredHdrHeadroom(desiredHeadroom)
+                    }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                    activeSurfaceView?.setDesiredHdrHeadroom(desiredHeadroom)
                 }
             }
-            onDispose {
-                window?.colorMode = ActivityInfo.COLOR_MODE_DEFAULT
-            }
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            val desiredHeadroom = if (state.isHdr && !shouldEnableHdr) 1.0f else 0.0f
-            DisposableEffect(desiredHeadroom, activity, activeSurfaceView) {
-                val window = activity?.window
-                window?.setDesiredHdrHeadroom(desiredHeadroom)
-                activeSurfaceView?.setDesiredHdrHeadroom(desiredHeadroom)
-                onDispose {
-                    window?.setDesiredHdrHeadroom(0.0f)
+
+        DisposableEffect(applyHdrSettings, lifecycleOwner, activeSurfaceView) {
+            applyHdrSettings()
+
+            val lifecycleObserver = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_START ||
+                    event == androidx.lifecycle.Lifecycle.Event.ON_RESUME
+                ) {
+                    applyHdrSettings()
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+
+            val surfaceCallback = object : android.view.SurfaceHolder.Callback {
+                override fun surfaceCreated(holder: android.view.SurfaceHolder) {
+                    applyHdrSettings()
+                }
+                override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+                override fun surfaceDestroyed(holder: android.view.SurfaceHolder) = Unit
+            }
+            activeSurfaceView?.holder?.addCallback(surfaceCallback)
+
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+                activeSurfaceView?.holder?.removeCallback(surfaceCallback)
+                activity?.window?.colorMode = ActivityInfo.COLOR_MODE_DEFAULT
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                    activity?.window?.setDesiredHdrHeadroom(0.0f)
                     activeSurfaceView?.setDesiredHdrHeadroom(0.0f)
                 }
             }
@@ -452,9 +482,33 @@ fun PlayerScreen(
                     }
                 }
             }
-            .pointerInput(isLocked, zoomScale, isPip, activeSheet, settings.seekDurationSeconds) {
+            .pointerInput(isLocked, zoomScale, isPip, activeSheet, settings.seekDurationSeconds, settings.holdToFastForwardSpeed) {
                 if (!isLocked && !isPip && activeSheet == null) {
+                    val holdSpeed = settings.holdToFastForwardSpeed
                     detectTapGestures(
+                        onPress = {
+                            if (holdSpeed > 0 && zoomScale <= 1.05f) {
+                                val releasedEarly = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                    tryAwaitRelease()
+                                } != null
+                                if (!releasedEarly) {
+                                    val previousSpeed = player.state.value.playback.playbackSpeed
+                                    holdFastForwardActive = true
+                                    isUserTouchingScreen = true
+                                    player.setPlaybackSpeed(holdSpeed.toFloat())
+                                    try {
+                                        tryAwaitRelease()
+                                    } finally {
+                                        player.setPlaybackSpeed(previousSpeed)
+                                        holdFastForwardActive = false
+                                        isUserTouchingScreen = false
+                                    }
+                                }
+                            }
+                        },
+                        onLongPress = if (holdSpeed > 0 && zoomScale <= 1.05f) {
+                            { /* Handled via onPress for press-and-release lifecycle */ }
+                        } else null,
                         onTap = {
                             controlsVisible = !controlsVisible
                             if (controlsVisible) {
@@ -707,7 +761,6 @@ fun PlayerScreen(
                     setBackgroundColor(android.graphics.Color.BLACK)
                     setShutterBackgroundColor(android.graphics.Color.BLACK)
                     this.resizeMode = if (isPip) AspectRatioFrameLayout.RESIZE_MODE_FIT else resizeMode
-                    applySubtitleStyles(subtitleView, settings)
                 }
             },
             update = { playerView ->
@@ -715,7 +768,7 @@ fun PlayerScreen(
                 val currentVidId = state.currentVideo?.id
                 playerView.keepScreenOn = state.playback.isPlaying
                 playerView.resizeMode = if (isPip) AspectRatioFrameLayout.RESIZE_MODE_FIT else resizeMode
-                applySubtitleStyles(playerView.subtitleView, settings)
+                activeSurfaceView = playerView.videoSurfaceView as? android.view.SurfaceView
 
                 // Display Refresh Rate Optimization (Judder-Free Playback)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -864,6 +917,40 @@ fun PlayerScreen(
                         )
                     }
                 }
+            }
+        }
+
+        // Hold-to-fast-forward Floating Pill
+        AnimatedVisibility(
+            visible = holdFastForwardActive && settings.holdToFastForwardSpeed > 0,
+            enter = if (reducedMotion) EnterTransition.None else (scaleIn(initialScale = 0.88f, animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium)) + fadeIn(tween(120))),
+            exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(100)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(top = if (isVeryCompact) 12.dp else 20.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .playerGlass(ExcavShapes.Pill)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.FastForward,
+                    contentDescription = null,
+                    tint = ExcavPalette.Blue,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "${settings.holdToFastForwardSpeed}x",
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                )
             }
         }
 
@@ -3226,71 +3313,6 @@ private fun Context.findActivity(): Activity? {
         ctx = ctx.baseContext
     }
     return null
-}
-
-// -----------------------------------------------------------------------------------------
-// Subtitle Style Application
-// -----------------------------------------------------------------------------------------
-private fun applySubtitleStyles(
-    subtitleView: androidx.media3.ui.SubtitleView?,
-    settings: UserSettings
-) {
-    subtitleView?.apply {
-        setViewType(androidx.media3.ui.SubtitleView.VIEW_TYPE_CANVAS)
-        setApplyEmbeddedStyles(false)
-        setApplyEmbeddedFontSizes(false)
-        setBottomPaddingFraction(0.08f)
-
-        val fgColor = when (settings.subtitleTextColor) {
-            "Yellow" -> android.graphics.Color.parseColor("#FFE066")
-            "Cyan" -> android.graphics.Color.parseColor("#00E5FF")
-            "Green" -> android.graphics.Color.parseColor("#69F0AE")
-            "Amber" -> android.graphics.Color.parseColor("#FFAB40")
-            "Pink" -> android.graphics.Color.parseColor("#FF4081")
-            else -> android.graphics.Color.WHITE
-        }
-
-        val (bgColor, edgeType, edgeColor) = when (settings.subtitleBackgroundStyle) {
-            "Background" -> Triple(
-                android.graphics.Color.BLACK,
-                androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_NONE,
-                android.graphics.Color.TRANSPARENT
-            )
-            "Both" -> Triple(
-                android.graphics.Color.BLACK,
-                androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_OUTLINE,
-                android.graphics.Color.BLACK
-            )
-            "None" -> Triple(
-                android.graphics.Color.TRANSPARENT,
-                androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_NONE,
-                android.graphics.Color.TRANSPARENT
-            )
-            else -> Triple(
-                android.graphics.Color.TRANSPARENT,
-                androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_OUTLINE,
-                android.graphics.Color.BLACK
-            )
-        }
-
-        val captionStyle = androidx.media3.ui.CaptionStyleCompat(
-            fgColor,
-            bgColor,
-            android.graphics.Color.TRANSPARENT,
-            edgeType,
-            edgeColor,
-            null
-        )
-        setStyle(captionStyle)
-
-        val sizeFraction = when (settings.subtitleTextSize) {
-            "Small" -> 0.040f
-            "Large" -> 0.068f
-            "Extra Large" -> 0.084f
-            else -> 0.0533f
-        }
-        setFractionalTextSize(sizeFraction)
-    }
 }
 
 // -----------------------------------------------------------------------------------------

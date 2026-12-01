@@ -5,6 +5,8 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -43,6 +45,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.excavplayer.R
 import com.excavplayer.domain.model.Video
+import com.excavplayer.domain.model.VideoSortOption
+import com.excavplayer.domain.model.sortedByOption
 import com.excavplayer.ui.components.*
 import com.excavplayer.ui.theme.ExcavPalette
 import dev.chrisbanes.haze.hazeSource
@@ -56,8 +60,11 @@ fun SearchScreen(
     onPlay: (Video) -> Unit,
     onRenameVideo: (Video, String) -> Unit = { _, _ -> },
     onDeleteVideo: (Video) -> Unit = {},
-    onDeleteVideos: (List<Video>) -> Unit = { videos -> if (videos.isNotEmpty()) videos.forEach(onDeleteVideo) }
+    onDeleteVideos: (List<Video>) -> Unit = { videos -> if (videos.isNotEmpty()) videos.forEach(onDeleteVideo) },
+    sortOption: VideoSortOption = VideoSortOption.TITLE_ASC,
+    onSortOptionChange: (VideoSortOption) -> Unit = {}
 ) {
+    val sortedResults = remember(results, sortOption) { results.sortedByOption(sortOption) }
     var selectedVideoIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val isSelectionMode = selectedVideoIds.isNotEmpty()
     var isOverflowMenuOpen by remember { mutableStateOf(false) }
@@ -136,7 +143,7 @@ fun SearchScreen(
                 .fillMaxSize()
                 .hazeSource(state = hazeState)
         ) {
-            if (results.isEmpty() && query.isNotBlank()) {
+            if (sortedResults.isEmpty() && query.isNotBlank()) {
                 item {
                     Box(
                         modifier = Modifier
@@ -151,12 +158,18 @@ fun SearchScreen(
                     }
                 }
             } else {
-                items(results, key = { it.id }) { video ->
+                items(sortedResults, key = { it.id }) { video ->
                     val isVideoSelected = video.id in selectedVideoIds
                     ListVideoRow(
                         video = video,
                         isSelected = isVideoSelected,
                         isSelectionMode = isSelectionMode,
+                        modifier = if (reducedMotion) Modifier else Modifier.animateItem(
+                            placementSpec = spring(
+                                dampingRatio = 0.86f,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        ),
                         onClick = {
                             if (isSelectionMode) {
                                 toggleVideoSelection(video.id)
@@ -179,8 +192,7 @@ fun SearchScreen(
                                     onDelete = { onDeleteVideo(video) }
                                 )
                             }
-                        },
-                        modifier = if (reducedMotion) Modifier else Modifier.animateItem()
+                        }
                     )
                 }
             }
@@ -304,6 +316,21 @@ fun SearchScreen(
                                 }
                             }
                         }
+                    }
+                }
+                AnimatedVisibility(
+                    visible = !isSelectionMode && sortedResults.isNotEmpty(),
+                    enter = if (reducedMotion) EnterTransition.None else (fadeIn(tween(180)) + scaleIn(initialScale = 0.95f)),
+                    exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(140))
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Spacer(Modifier.width(8.dp))
+                        VideoSortButton(
+                            currentSort = sortOption,
+                            onSortSelected = onSortOptionChange,
+                            menuKey = "sort_search",
+                            compact = true
+                        )
                     }
                 }
                 AnimatedVisibility(

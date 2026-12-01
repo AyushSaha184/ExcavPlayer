@@ -49,7 +49,7 @@ import dev.chrisbanes.haze.hazeSource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 private enum class SettingDialog {
-    NONE, HARDWARE_ACCELERATION, SPEED, REPEAT, DOUBLE_TAP_SEEK, ORIENTATION, MEDIA_FIT, SUB_LANG, AUDIO_LANG
+    NONE, HARDWARE_ACCELERATION, SPEED, REPEAT, DOUBLE_TAP_SEEK, HOLD_TO_FAST_FORWARD, ORIENTATION, MEDIA_FIT, SUB_LANG, AUDIO_LANG
 }
 
 @Composable
@@ -244,6 +244,13 @@ fun SettingsScreen(
                     },
                     onClick = { activeDialog = SettingDialog.DOUBLE_TAP_SEEK }
                 )
+                SettingsDivider()
+                SettingsNavRow(
+                    icon = Icons.Default.FastForward,
+                    title = "Hold to fast forward",
+                    subtitle = null,
+                    onClick = { activeDialog = SettingDialog.HOLD_TO_FAST_FORWARD }
+                )
             }
 
             Spacer(Modifier.height(20.dp))
@@ -433,6 +440,19 @@ fun SettingsScreen(
                 onDismiss = { activeDialog = SettingDialog.NONE }
             )
         }
+        SettingDialog.HOLD_TO_FAST_FORWARD -> {
+            RadioChoiceDialog(
+                title = "Hold to fast forward",
+                options = listOf(0, 2, 3, 4, 5),
+                selected = settings.holdToFastForwardSpeed,
+                labelFor = { if (it == 0) "Off" else "${it}x" },
+                onSelect = {
+                    vm.setHoldToFastForwardSpeed(it)
+                    activeDialog = SettingDialog.NONE
+                },
+                onDismiss = { activeDialog = SettingDialog.NONE }
+            )
+        }
         SettingDialog.ORIENTATION -> {
             RadioChoiceDialog(
                 title = "Default Screen Orientation",
@@ -596,7 +616,7 @@ private fun SettingsSwitchRow(
 private fun SettingsNavRow(
     icon: ImageVector,
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     onClick: () -> Unit
 ) {
     Row(
@@ -622,12 +642,14 @@ private fun SettingsNavRow(
                     fontSize = 15.sp
                 )
             )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = subtitle,
-                color = ExcavPalette.TextMuted,
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp)
-            )
+            if (subtitle != null) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    color = ExcavPalette.TextMuted,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp)
+                )
+            }
         }
         Spacer(Modifier.width(8.dp))
         Icon(

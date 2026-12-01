@@ -67,6 +67,7 @@ class SettingsRepositoryImpl @Inject constructor(
         val KEY_LIQUID_GLASS = booleanPreferencesKey("liquid_glass_enabled")
         val KEY_REMOVE_DYNAMIC_BLUR = booleanPreferencesKey("remove_dynamic_blur")
         val KEY_REMOVE_ALL_ANIMATIONS = booleanPreferencesKey("remove_all_animations")
+        val KEY_HOLD_TO_FAST_FORWARD_SPEED = intPreferencesKey("hold_to_fast_forward_speed")
     }
 
     override val userSettings: Flow<UserSettings> = context.dataStore.data
@@ -116,7 +117,8 @@ class SettingsRepositoryImpl @Inject constructor(
                 hdrBrightnessEnabled = preferences[KEY_HDR_BRIGHTNESS] ?: false,
                 liquidGlassEnabled = preferences[KEY_LIQUID_GLASS] ?: true,
                 removeDynamicBlur = preferences[KEY_REMOVE_DYNAMIC_BLUR] ?: false,
-                removeAllAnimations = preferences[KEY_REMOVE_ALL_ANIMATIONS] ?: false
+                removeAllAnimations = preferences[KEY_REMOVE_ALL_ANIMATIONS] ?: false,
+                holdToFastForwardSpeed = preferences[KEY_HOLD_TO_FAST_FORWARD_SPEED] ?: 0
             )
         }
         .flowOn(dispatchers.io)
@@ -283,6 +285,11 @@ class SettingsRepositoryImpl @Inject constructor(
     override suspend fun updateRemoveAllAnimations(enabled: Boolean) {
         logger.i(TAG, "updateRemoveAllAnimations: $enabled")
         edit(KEY_REMOVE_ALL_ANIMATIONS) { it[KEY_REMOVE_ALL_ANIMATIONS] = enabled }
+    }
+
+    override suspend fun updateHoldToFastForwardSpeed(speed: Int) {
+        logger.i(TAG, "updateHoldToFastForwardSpeed: $speed")
+        edit(KEY_HOLD_TO_FAST_FORWARD_SPEED) { it[KEY_HOLD_TO_FAST_FORWARD_SPEED] = speed }
     }
 
     /**

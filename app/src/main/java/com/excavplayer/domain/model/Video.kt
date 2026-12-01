@@ -105,3 +105,19 @@ val NaturalVideoComparator: Comparator<Video> = Comparator { v1, v2 ->
     NaturalOrderComparator.compare(v1.displayName, v2.displayName)
 }
 
+enum class VideoSortOption(val label: String) {
+    TITLE_ASC("A-Z ascending"),
+    TITLE_DESC("A-Z descending"),
+    DATE_ADDED("Date Added"),
+    SIZE_ASC("Size (Lowest to highest)"),
+    SIZE_DESC("Size (Highest to lowest)")
+}
+
+fun List<Video>.sortedByOption(option: VideoSortOption): List<Video> = when (option) {
+    VideoSortOption.TITLE_ASC -> sortedWith(NaturalVideoComparator)
+    VideoSortOption.TITLE_DESC -> sortedWith(NaturalVideoComparator.reversed())
+    VideoSortOption.DATE_ADDED -> sortedWith(compareByDescending<Video> { it.dateAddedSeconds }.then(NaturalVideoComparator))
+    VideoSortOption.SIZE_ASC -> sortedWith(compareBy<Video> { it.sizeBytes }.then(NaturalVideoComparator))
+    VideoSortOption.SIZE_DESC -> sortedWith(compareByDescending<Video> { it.sizeBytes }.then(NaturalVideoComparator))
+}
+

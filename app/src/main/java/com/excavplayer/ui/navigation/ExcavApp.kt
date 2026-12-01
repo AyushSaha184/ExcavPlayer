@@ -105,6 +105,7 @@ fun ExcavApp(
 
     val library by vm.libraryState.collectAsStateWithLifecycle()
     val settings by vm.userSettings.collectAsStateWithLifecycle()
+    val sortOption by vm.videoSortOption.collectAsStateWithLifecycle()
     val userMessage by vm.userMessage.collectAsStateWithLifecycle()
 
     var restoredFolder by rememberSaveable { mutableStateOf(false) }
@@ -265,7 +266,9 @@ fun ExcavApp(
                                     onGroupScrollChanged = { homeGroupScrolled = it },
                                     gridState = homeGridState,
                                     onSearch = { searchOpen = true },
-                                    onRefresh = { vm.refreshLibrary() }
+                                    onRefresh = { vm.refreshLibrary() },
+                                    sortOption = sortOption,
+                                    onSortOptionChange = vm::setVideoSortOption
                                 )
                                 MainTab.FOLDERS -> FoldersScreen(
                                     folders = library.folders,
@@ -288,7 +291,9 @@ fun ExcavApp(
                                     gridState = foldersGridState,
                                     folderContentGridState = folderContentGridState,
                                     onSearch = { searchOpen = true },
-                                    onRefresh = { vm.refreshLibrary() }
+                                    onRefresh = { vm.refreshLibrary() },
+                                    sortOption = sortOption,
+                                    onSortOptionChange = vm::setVideoSortOption
                                 )
                                 MainTab.SETTINGS -> SettingsScreen(
                                     vm = vm,
@@ -318,7 +323,9 @@ fun ExcavApp(
                             },
                             onRenameVideo = vm::renameVideo,
                             onDeleteVideo = vm::deleteVideo,
-                            onDeleteVideos = { vm.deleteVideos(it) }
+                            onDeleteVideos = { vm.deleteVideos(it) },
+                            sortOption = sortOption,
+                            onSortOptionChange = vm::setVideoSortOption
                         )
                     }
                 }

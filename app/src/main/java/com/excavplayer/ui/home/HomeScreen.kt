@@ -27,6 +27,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -60,6 +62,8 @@ import androidx.core.content.ContextCompat
 import com.excavplayer.R
 import com.excavplayer.domain.model.Folder
 import com.excavplayer.domain.model.NaturalVideoComparator
+import com.excavplayer.domain.model.VideoSortOption
+import com.excavplayer.domain.model.sortedByOption
 import com.excavplayer.domain.model.Video
 import com.excavplayer.domain.derivation.VideoGroup
 import com.excavplayer.ui.components.*
@@ -92,7 +96,9 @@ fun HomeScreen(
     onGroupScrollChanged: (Boolean) -> Unit = {},
     gridState: LazyGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState(),
     onSearch: () -> Unit = {},
-    onRefresh: (() -> Unit)? = null
+    onRefresh: (() -> Unit)? = null,
+    sortOption: VideoSortOption = VideoSortOption.TITLE_ASC,
+    onSortOptionChange: (VideoSortOption) -> Unit = {}
 ) {
     val context = LocalContext.current
     var hasStoragePermission by remember {
@@ -180,10 +186,10 @@ fun HomeScreen(
     ) { currentGroup ->
         if (currentGroup != null) {
             val group = currentGroup
-            val groupVideos = remember(group, videos) {
+            val groupVideos = remember(group, videos, sortOption) {
                 val groupIds = group.videos.map { it.id }.toSet()
                 val list = videos.filter { it.id in groupIds }.ifEmpty { group.videos }
-                list.sortedWith(NaturalVideoComparator)
+                list.sortedByOption(sortOption)
             }
             LaunchedEffect(groupVideos) {
                 if (groupVideos.isNotEmpty()) {
@@ -238,7 +244,12 @@ fun HomeScreen(
                                     selectedVideoIds + video.id
                                 }
                             },
-                            modifier = if (reducedMotion) Modifier else Modifier.animateItem(),
+                            modifier = if (reducedMotion) Modifier else Modifier.animateItem(
+                                placementSpec = spring(
+                                    dampingRatio = 0.86f,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
+                            ),
                             onMoreClick = if (!isSelectionMode) { { selectedVideoForMenu = video } } else null,
                             dropdownMenu = {
                                 if (!isSelectionMode && selectedVideoForMenu?.id == video.id) {
@@ -348,6 +359,13 @@ fun HomeScreen(
                                     }
                                 )
                             }
+                        } else if (groupVideos.isNotEmpty()) {
+                            Spacer(Modifier.width(8.dp))
+                            VideoSortButton(
+                                currentSort = sortOption,
+                                onSortSelected = onSortOptionChange,
+                                menuKey = "sort_home_group_${group.id}"
+                            )
                         }
                     }
                 }

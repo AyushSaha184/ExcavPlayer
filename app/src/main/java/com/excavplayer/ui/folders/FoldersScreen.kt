@@ -6,6 +6,8 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -45,6 +47,8 @@ import androidx.compose.ui.unit.dp
 import com.excavplayer.R
 import com.excavplayer.domain.model.Folder
 import com.excavplayer.domain.model.NaturalVideoComparator
+import com.excavplayer.domain.model.VideoSortOption
+import com.excavplayer.domain.model.sortedByOption
 import com.excavplayer.domain.model.Video
 import com.excavplayer.ui.components.BatchFolderOptionsMenu
 import com.excavplayer.ui.components.BatchMixedOptionsMenu
@@ -62,6 +66,7 @@ import com.excavplayer.ui.components.RenameVideoDialog
 import com.excavplayer.ui.components.SectionTitle
 import com.excavplayer.ui.components.VideoOptionsMenu
 import com.excavplayer.ui.components.VideoPropertiesDialog
+import com.excavplayer.ui.components.VideoSortButton
 import com.excavplayer.ui.components.rememberThumbnailLoader
 import com.excavplayer.ui.folders.logic.FolderTree
 import com.excavplayer.ui.folders.logic.FolderTreeManager
@@ -85,7 +90,9 @@ fun FoldersScreen(
     gridState: LazyGridState = rememberLazyGridState(),
     folderContentGridState: LazyGridState = rememberLazyGridState(),
     onSearch: () -> Unit = {},
-    onRefresh: (() -> Unit)? = null
+    onRefresh: (() -> Unit)? = null,
+    sortOption: VideoSortOption = VideoSortOption.TITLE_ASC,
+    onSortOptionChange: (VideoSortOption) -> Unit = {}
 ) {
     val context = LocalContext.current
     val reducedMotion = rememberSystemReducedMotion()
@@ -239,7 +246,9 @@ fun FoldersScreen(
                 // Root View: Display top-level directories containing video files and any root videos
                 val hazeState = LocalHazeState.current
                 val rootSubfolders = remember(tree) { FolderTreeManager.getSubfolders(tree, null) }
-                val rootDirectVideos = remember(tree) { FolderTreeManager.getDirectVideos(tree, null) }
+                val rootDirectVideos = remember(tree, sortOption) {
+                    FolderTreeManager.getDirectVideos(tree, null).sortedByOption(sortOption)
+                }
                 val rootPreviews = remember(tree) { FolderTreeManager.getSubfolderPreviews(tree, null) }
 
                 LazyVerticalGrid(
@@ -298,7 +307,18 @@ fun FoldersScreen(
 
                         if (rootDirectVideos.isNotEmpty()) {
                             item(span = { GridItemSpan(maxLineSpan) }, contentType = "videos_header") {
-                                SectionTitle(stringResource(R.string.videos_title))
+                                SectionTitle(
+                                    text = stringResource(R.string.videos_title),
+                                    action = if (!isSelectionMode) {
+                                        {
+                                            VideoSortButton(
+                                                currentSort = sortOption,
+                                                onSortSelected = onSortOptionChange,
+                                                menuKey = "sort_folders_root"
+                                            )
+                                        }
+                                    } else null
+                                )
                             }
 
                             gridItems(rootDirectVideos, key = { "root_video_${it.id}" }, span = { GridItemSpan(maxLineSpan) }, contentType = { "video_row" }) { video ->
@@ -317,7 +337,12 @@ fun FoldersScreen(
                                     onLongClick = {
                                         toggleVideoSelection(video.id)
                                     },
-                                    modifier = if (reducedMotion) Modifier else Modifier.animateItem(),
+                                    modifier = if (reducedMotion) Modifier else Modifier.animateItem(
+                                        placementSpec = spring(
+                                            dampingRatio = 0.86f,
+                                            stiffness = Spring.StiffnessMediumLow
+                                        )
+                                    ),
                                     onMoreClick = if (!isSelectionMode) { { selectedVideoForMenu = video } } else null,
                                     dropdownMenu = {
                                         if (!isSelectionMode && selectedVideoForMenu?.id == video.id) {
@@ -345,7 +370,9 @@ fun FoldersScreen(
                 val hazeState = LocalHazeState.current
                 val currentNorm = remember(currentFolder.path) { FolderTreeManager.normalizePath(currentFolder.path) }
                 val directSubfolders = remember(tree, currentNorm) { FolderTreeManager.getSubfolders(tree, currentNorm) }
-                val directVideos = remember(tree, currentNorm) { FolderTreeManager.getDirectVideos(tree, currentNorm) }
+                val directVideos = remember(tree, currentNorm, sortOption) {
+                    FolderTreeManager.getDirectVideos(tree, currentNorm).sortedByOption(sortOption)
+                }
                 val previews = remember(tree, currentNorm) { FolderTreeManager.getSubfolderPreviews(tree, currentNorm) }
 
                 LazyVerticalGrid(
@@ -386,11 +413,22 @@ fun FoldersScreen(
                                 modifier = if (reducedMotion) Modifier else Modifier.animateItem()
                             )
                         }
+                    }
 
-                        if (directVideos.isNotEmpty()) {
-                            item(span = { GridItemSpan(maxLineSpan) }, contentType = "videos_header") {
-                                SectionTitle(stringResource(R.string.videos_title))
-                            }
+                    if (directVideos.isNotEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }, contentType = "videos_header") {
+                            SectionTitle(
+                                text = stringResource(R.string.videos_title),
+                                action = if (!isSelectionMode) {
+                                    {
+                                        VideoSortButton(
+                                            currentSort = sortOption,
+                                            onSortSelected = onSortOptionChange,
+                                            menuKey = "sort_folder_${currentNorm}"
+                                        )
+                                    }
+                                } else null
+                            )
                         }
                     }
 
@@ -425,7 +463,12 @@ fun FoldersScreen(
                                 onLongClick = {
                                     toggleVideoSelection(video.id)
                                 },
-                                modifier = if (reducedMotion) Modifier else Modifier.animateItem(),
+                                modifier = if (reducedMotion) Modifier else Modifier.animateItem(
+                                    placementSpec = spring(
+                                        dampingRatio = 0.86f,
+                                        stiffness = Spring.StiffnessMediumLow
+                                    )
+                                ),
                                 onMoreClick = if (!isSelectionMode) { { selectedVideoForMenu = video } } else null,
                                 dropdownMenu = {
                                     if (!isSelectionMode && selectedVideoForMenu?.id == video.id) {

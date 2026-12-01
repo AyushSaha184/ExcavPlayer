@@ -16,6 +16,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -32,6 +34,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -43,6 +46,7 @@ import kotlin.math.roundToInt
 data class InWindowMenuData(
     val anchorBounds: Rect,
     val onDismiss: () -> Unit,
+    val width: Dp = 210.dp,
     val content: @Composable ColumnScope.() -> Unit
 )
 
@@ -101,7 +105,7 @@ fun InWindowMenuHost(
     if (menuData != null) {
         val density = LocalDensity.current
         val menuShape = remember { RoundedCornerShape(18.dp) }
-        val menuWidth = 210.dp
+        val menuWidth = menuData.width
         val menuWidthPx = with(density) { menuWidth.toPx() }
 
         var measuredMenuSize by remember { mutableStateOf(IntSize.Zero) }
@@ -216,7 +220,12 @@ fun InWindowMenuItem(
     icon: ImageVector,
     onClick: () -> Unit,
     isDestructive: Boolean = false,
-    contentColor: Color = if (isDestructive) ExcavPalette.Error else Color.White
+    isSelected: Boolean = false,
+    contentColor: Color = when {
+        isDestructive -> ExcavPalette.Error
+        isSelected -> ExcavPalette.Blue
+        else -> Color.White
+    }
 ) {
     Row(
         modifier = Modifier
@@ -240,10 +249,20 @@ fun InWindowMenuItem(
             text = text,
             color = contentColor,
             style = MaterialTheme.typography.bodyMedium.copy(
-                fontWeight = FontWeight.Medium,
+                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                 fontSize = 13.5.sp
-            )
+            ),
+            modifier = Modifier.weight(1f)
         )
+        if (isSelected) {
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                imageVector = Icons.Default.Check,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(16.dp)
+            )
+        }
     }
 }
 

@@ -37,4 +37,5 @@ interface SettingsRepository {
     suspend fun updateLiquidGlassEnabled(enabled: Boolean)
     suspend fun updateRemoveDynamicBlur(enabled: Boolean)
     suspend fun updateRemoveAllAnimations(enabled: Boolean)
+    suspend fun updateHoldToFastForwardSpeed(speed: Int)
 }

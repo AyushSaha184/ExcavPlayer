@@ -45,6 +45,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.material3.ripple
@@ -815,6 +816,114 @@ fun SectionTitle(text: String, action: (@Composable () -> Unit)? = null) {
         )
         Spacer(Modifier.weight(1f))
         action?.invoke()
+    }
+}
+
+@Composable
+fun VideoSortButton(
+    currentSort: com.excavplayer.domain.model.VideoSortOption,
+    onSortSelected: (com.excavplayer.domain.model.VideoSortOption) -> Unit,
+    menuKey: String,
+    compact: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val host = LocalInWindowMenuHost.current
+    val pillShape = remember { RoundedCornerShape(percent = 50) }
+    var anchorBounds by remember { mutableStateOf<Rect?>(null) }
+
+    val currentOnSortSelected by rememberUpdatedState(onSortSelected)
+
+    Box(
+        modifier = modifier
+            .then(
+                if (compact) {
+                    Modifier.size(38.dp)
+                } else {
+                    Modifier.height(32.dp)
+                }
+            )
+            .onGloballyPositioned { coords ->
+                if (coords.isAttached) {
+                    val b = coords.boundsInWindow()
+                    if (b.width > 0f && b.height > 0f) {
+                        anchorBounds = b
+                        if (host?.activeKey == menuKey) {
+                            host.updateAnchor(b)
+                        }
+                    }
+                }
+            }
+            .lightweightLiquidGlass(shape = pillShape)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = ripple(bounded = true, color = Color.White),
+                onClick = {
+                    host?.show(
+                        key = menuKey,
+                        data = InWindowMenuData(
+                            anchorBounds = anchorBounds ?: Rect.Zero,
+                            onDismiss = {},
+                            width = 252.dp,
+                            content = {
+                                com.excavplayer.domain.model.VideoSortOption.entries.forEachIndexed { index, option ->
+                                    if (index == 2 || index == 3) {
+                                        InWindowMenuDivider()
+                                    }
+                                    val icon = when (option) {
+                                        com.excavplayer.domain.model.VideoSortOption.TITLE_ASC,
+                                        com.excavplayer.domain.model.VideoSortOption.TITLE_DESC -> Icons.Default.SortByAlpha
+                                        com.excavplayer.domain.model.VideoSortOption.DATE_ADDED -> Icons.Default.Schedule
+                                        com.excavplayer.domain.model.VideoSortOption.SIZE_ASC -> Icons.Default.ArrowUpward
+                                        com.excavplayer.domain.model.VideoSortOption.SIZE_DESC -> Icons.Default.ArrowDownward
+                                    }
+                                    InWindowMenuItem(
+                                        text = option.label,
+                                        icon = icon,
+                                        isSelected = option == currentSort,
+                                        onClick = {
+                                            host.dismiss()
+                                            currentOnSortSelected(option)
+                                        }
+                                    )
+                                }
+                            }
+                        )
+                    )
+                }
+            )
+            .then(
+                if (compact) Modifier else Modifier.padding(horizontal = 12.dp)
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        if (compact) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.Sort,
+                contentDescription = "Sort videos",
+                tint = Color.White,
+                modifier = Modifier.size(18.dp)
+            )
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Sort,
+                    contentDescription = "Sort videos",
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "Sort",
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.5.sp
+                    )
+                )
+            }
+        }
     }
 }
 
