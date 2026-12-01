@@ -2,6 +2,7 @@ package com.excavplayer.domain.repository
 
 import com.excavplayer.domain.model.RepeatMode
 import com.excavplayer.domain.model.UserSettings
+import com.excavplayer.domain.model.VideoSortOption
 import kotlinx.coroutines.flow.Flow
 
 interface SettingsRepository {
@@ -38,4 +39,5 @@ interface SettingsRepository {
     suspend fun updateRemoveDynamicBlur(enabled: Boolean)
     suspend fun updateRemoveAllAnimations(enabled: Boolean)
     suspend fun updateHoldToFastForwardSpeed(speed: Int)
+    suspend fun updateVideoSortOption(option: VideoSortOption)
 }

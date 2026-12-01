@@ -32,7 +32,8 @@ data class UserSettings(
     val liquidGlassEnabled: Boolean = true,
     val removeDynamicBlur: Boolean = false,
     val removeAllAnimations: Boolean = false,
-    val holdToFastForwardSpeed: Int = 0) {
+    val holdToFastForwardSpeed: Int = 0,
+    val videoSortOption: VideoSortOption = VideoSortOption.TITLE_ASC) {
     val seekDurationSeconds: Int
         get() = doubleTapSeekSeconds
 

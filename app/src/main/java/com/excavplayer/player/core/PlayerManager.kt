@@ -1342,13 +1342,15 @@ class PlayerManager @Inject constructor(
                 }
                 if (readyDur != null && _state.value.chapters.isNotEmpty()) {
                     _state.update { current ->
-                        val reNormalized = chapterExtractor.filterSkipSegments(
-                            chapterExtractor.sanitizeAndNormalize(
-                                rawChapters = current.chapters.map { RawChapter(it.id, it.title, it.startTimeMs, it.endTimeMs) },
-                                videoDurationMs = readyDur
-                            )
-                        )
-                        current.copy(chapters = reNormalized)
+                        val resolved = current.chapters.map { ch ->
+                            val clampedEnd = if (ch.endTimeMs <= ch.startTimeMs) {
+                                readyDur
+                            } else {
+                                minOf(ch.endTimeMs, readyDur)
+                            }
+                            if (clampedEnd != ch.endTimeMs) ch.copy(endTimeMs = clampedEnd) else ch
+                        }.filter { it.startTimeMs < readyDur && it.endTimeMs > it.startTimeMs }
+                        current.copy(chapters = resolved)
                     }
                 }
             }
@@ -1713,10 +1715,17 @@ class PlayerManager @Inject constructor(
     ): List<MediaChapter>? {
         if (row == null || video.dateModifiedSeconds <= 0L) return null
         if (row.dateModifiedSeconds != video.dateModifiedSeconds) return null
+        if (!row.chaptersJson.startsWith("v2:")) return null
+        val jsonPayload = row.chaptersJson.removePrefix("v2:")
         return runCatching {
             chapterExtractor.filterSkipSegments(
-                ChapterCacheJson.decodeFromString<List<CachedChapterDto>>(row.chaptersJson).map { dto ->
-                    val type = runCatching { ChapterType.valueOf(dto.type) }.getOrDefault(ChapterType.REGULAR)
+                ChapterCacheJson.decodeFromString<List<CachedChapterDto>>(jsonPayload).map { dto ->
+                    val parsedType = runCatching { ChapterType.valueOf(dto.type) }.getOrDefault(ChapterType.REGULAR)
+                    val type = if (parsedType == ChapterType.REGULAR) {
+                        MediaChapter.determineChapterType(dto.title)
+                    } else {
+                        parsedType
+                    }
                     MediaChapter(
                         id = dto.id,
                         title = dto.title,
@@ -1736,7 +1745,7 @@ class PlayerManager @Inject constructor(
     ) {
         if (video.dateModifiedSeconds <= 0L) return
         runCatching {
-            val encoded = ChapterCacheJson.encodeToString(
+            val encoded = "v2:" + ChapterCacheJson.encodeToString(
                 chapters.map { ch ->
                     CachedChapterDto(
                         id = ch.id,

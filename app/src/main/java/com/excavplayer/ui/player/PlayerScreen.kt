@@ -875,7 +875,7 @@ fun PlayerScreen(
         val hudProgWidth = if (isVeryCompact) 75.dp else if (isCompact) 95.dp else 120.dp
 
         AnimatedVisibility(
-            visible = gestureHudText != null,
+            visible = gestureHudText != null && !holdFastForwardActive,
             enter = if (reducedMotion) EnterTransition.None else (scaleIn(initialScale = 0.88f, animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium)) + fadeIn(tween(120))),
             exit = ExitTransition.None,
             modifier = Modifier.align(Alignment.Center)
@@ -920,37 +920,38 @@ fun PlayerScreen(
             }
         }
 
-        // Hold-to-fast-forward Floating Pill
+        // Hold-to-fast-forward Center HUD Box (matching brightness & volume swipe box)
         AnimatedVisibility(
             visible = holdFastForwardActive && settings.holdToFastForwardSpeed > 0,
             enter = if (reducedMotion) EnterTransition.None else (scaleIn(initialScale = 0.88f, animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium)) + fadeIn(tween(120))),
-            exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(100)),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(top = if (isVeryCompact) 12.dp else 20.dp)
+            exit = ExitTransition.None,
+            modifier = Modifier.align(Alignment.Center)
         ) {
-            Row(
+            Box(
                 modifier = Modifier
-                    .playerGlass(ExcavShapes.Pill)
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    .playerGlass(RoundedCornerShape(24.dp))
+                    .padding(horizontal = hudPadH, vertical = hudPadV),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Default.FastForward,
-                    contentDescription = null,
-                    tint = ExcavPalette.Blue,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = "${settings.holdToFastForwardSpeed}x",
-                    color = Color.White,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.FastForward,
+                        contentDescription = null,
+                        tint = ExcavPalette.Blue,
+                        modifier = Modifier.size(hudIconSize)
                     )
-                )
+                    Spacer(Modifier.height(if (isVeryCompact) 4.dp else 8.dp))
+                    Text(
+                        text = "${settings.holdToFastForwardSpeed}x speed",
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = hudFontSize
+                        )
+                    )
+                }
             }
         }
 
@@ -1119,7 +1120,7 @@ fun PlayerScreen(
                         isCompact = isCompact,
                         splitScale = splitScale,
                         isSheetOpen = activeSheet != null,
-                        isSwipeGestureActive = isSwipeGestureActive,
+                        isSwipeGestureActive = isSwipeGestureActive || holdFastForwardActive,
                         onClose = {
                             if (!keepAudioOnBackground && !state.isBackgroundAudio) {
                                 vm.player.pause()
@@ -3039,8 +3040,16 @@ fun FloatingNextEpisodePill(
     val activeChapter = remember(chapters, curPos) {
         chapters.find { curPos >= it.startTimeMs && curPos < it.endTimeMs }
     }
-    val isOutro = activeChapter?.type == ChapterType.OUTRO
-    val isVisible = isCurrentVideoPosition && (isNearEnd || isAtEnd || isOutro)
+    val isSkippableActive = activeChapter?.type in listOf(
+        ChapterType.INTRO,
+        ChapterType.OUTRO,
+        ChapterType.RECAP
+    )
+    // An outro/credits segment in the middle of a movie or multi-episode file does not mean the video is ending
+    val isTerminalOutro = activeChapter?.type == ChapterType.OUTRO &&
+        duration > 20_000L &&
+        (duration - activeChapter.endTimeMs) <= 60_000L
+    val isVisible = isCurrentVideoPosition && (isNearEnd || isAtEnd || isTerminalOutro)
 
     val normalPad = when {
         isVeryCompact -> 82.dp
@@ -3075,7 +3084,7 @@ fun FloatingNextEpisodePill(
             ) + fadeOut(tween(150))
         },
         modifier = modifier
-            .padding(bottom = if (isOutro) outroPad else normalPad, end = endPad)
+            .padding(bottom = if (isSkippableActive) outroPad else normalPad, end = endPad)
     ) {
         val nextVid = queue.items.getOrNull(queue.currentIndex + 1)
         if (nextVid != null) {
@@ -4046,7 +4055,8 @@ private fun SegmentedAnimatedPillBar(
             .clip(ExcavShapes.Pill)
             .background(ExcavPalette.SurfaceCard.copy(alpha = if (compact) 0.85f else 0.65f))
             .border(1.dp, ExcavPalette.LineSubtle, ExcavShapes.Pill)
-            .padding(3.dp)
+            .padding(3.dp),
+        propagateMinConstraints = true
     ) {
         Layout(
             content = {
@@ -4108,21 +4118,29 @@ private fun SegmentedAnimatedPillBar(
             val indicatorMeasurable = measurables[0]
             val tabMeasurables = measurables.drop(1)
             val tabCount = tabMeasurables.size.coerceAtLeast(1)
+            val fillFullWidth = constraints.hasFixedWidth ||
+                (constraints.hasBoundedWidth && constraints.minWidth == constraints.maxWidth)
             val maxTabBudget = if (constraints.hasBoundedWidth) constraints.maxWidth / tabCount else Int.MAX_VALUE
-            val tabWidth = if (constraints.hasFixedWidth || (constraints.hasBoundedWidth && constraints.minWidth == constraints.maxWidth)) {
-                constraints.maxWidth / tabCount
+            val layoutWidth = if (fillFullWidth) {
+                constraints.maxWidth
             } else {
                 val naturalMax = tabMeasurables.maxOfOrNull {
                     it.maxIntrinsicWidth(constraints.maxHeight).coerceAtMost(maxTabBudget)
                 } ?: 0
-                naturalMax.coerceAtLeast((constraints.minWidth / tabCount))
+                val base = naturalMax.coerceAtLeast(constraints.minWidth / tabCount)
+                (base * tabCount).coerceIn(
+                    constraints.minWidth,
+                    if (constraints.hasBoundedWidth) constraints.maxWidth else Int.MAX_VALUE
+                )
             }
+            val slotStarts = IntArray(tabCount + 1) { i -> (i * layoutWidth) / tabCount }
 
-            val tabPlaceables = tabMeasurables.map {
-                it.measure(
+            val tabPlaceables = tabMeasurables.mapIndexed { i, measurable ->
+                val slotWidth = slotStarts[i + 1] - slotStarts[i]
+                measurable.measure(
                     androidx.compose.ui.unit.Constraints(
-                        minWidth = tabWidth,
-                        maxWidth = tabWidth,
+                        minWidth = slotWidth,
+                        maxWidth = slotWidth,
                         minHeight = 0,
                         maxHeight = constraints.maxHeight
                     )
@@ -4130,21 +4148,19 @@ private fun SegmentedAnimatedPillBar(
             }
             val maxHeight = tabPlaceables.maxOfOrNull { it.height } ?: 0
 
+            val avgTabWidth = layoutWidth.toFloat() / tabCount
+            val indicatorStart = (targetOffsetFraction * avgTabWidth).roundToInt()
+            val indicatorEnd = ((targetOffsetFraction + 1f) * avgTabWidth).roundToInt()
+            val indicatorWidth = (indicatorEnd - indicatorStart).coerceAtLeast(1)
+
             val indicatorPlaceable = indicatorMeasurable.measure(
-                androidx.compose.ui.unit.Constraints.fixed(tabWidth, maxHeight)
+                androidx.compose.ui.unit.Constraints.fixed(indicatorWidth, maxHeight)
             )
 
-            val indicatorXOffset = (targetOffsetFraction * tabWidth).roundToInt()
-
-            val layoutWidth = if (constraints.hasFixedWidth || (constraints.hasBoundedWidth && constraints.minWidth == constraints.maxWidth)) {
-                constraints.maxWidth
-            } else {
-                (tabWidth * tabCount).coerceIn(constraints.minWidth, if (constraints.hasBoundedWidth) constraints.maxWidth else Int.MAX_VALUE)
-            }
             layout(layoutWidth, maxHeight) {
-                indicatorPlaceable.placeRelative(indicatorXOffset, 0)
+                indicatorPlaceable.placeRelative(indicatorStart, 0)
                 tabPlaceables.forEachIndexed { i, placeable ->
-                    placeable.placeRelative(i * tabWidth, 0)
+                    placeable.placeRelative(slotStarts[i], 0)
                 }
             }
         }

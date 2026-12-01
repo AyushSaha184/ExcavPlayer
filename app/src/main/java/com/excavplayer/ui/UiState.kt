@@ -139,18 +139,21 @@ class ExcavViewModel @Inject constructor(
 
     private val query = MutableStateFlow("")
     private val selectedFolder = MutableStateFlow<Folder?>(null)
-    private val _videoSortOption = MutableStateFlow(com.excavplayer.domain.model.VideoSortOption.TITLE_ASC)
-    val videoSortOption: StateFlow<com.excavplayer.domain.model.VideoSortOption> = _videoSortOption.asStateFlow()
-
-    fun setVideoSortOption(option: com.excavplayer.domain.model.VideoSortOption) {
-        _videoSortOption.value = option
-    }
-
     private val _userMessage = MutableStateFlow<UserMessage?>(null)
     val userMessage: StateFlow<UserMessage?> = _userMessage.asStateFlow()
 
     val userSettings: StateFlow<UserSettings> = settings.userSettings
         .stateIn(viewModelScope, SharingStarted.Eagerly, UserSettings())
+
+    val videoSortOption: StateFlow<com.excavplayer.domain.model.VideoSortOption> = userSettings
+        .map { it.videoSortOption }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, com.excavplayer.domain.model.VideoSortOption.TITLE_ASC)
+
+    fun setVideoSortOption(option: com.excavplayer.domain.model.VideoSortOption) {
+        viewModelScope.launch {
+            settings.updateVideoSortOption(option)
+        }
+    }
 
     val updateState: StateFlow<UpdateState> = updateManager.updateState
 

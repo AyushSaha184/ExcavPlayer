@@ -14,6 +14,7 @@ import com.excavplayer.core.coroutine.DispatcherProvider
 import com.excavplayer.core.logging.AppLogger
 import com.excavplayer.domain.model.RepeatMode
 import com.excavplayer.domain.model.UserSettings
+import com.excavplayer.domain.model.VideoSortOption
 import com.excavplayer.domain.repository.SettingsRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
@@ -68,6 +69,7 @@ class SettingsRepositoryImpl @Inject constructor(
         val KEY_REMOVE_DYNAMIC_BLUR = booleanPreferencesKey("remove_dynamic_blur")
         val KEY_REMOVE_ALL_ANIMATIONS = booleanPreferencesKey("remove_all_animations")
         val KEY_HOLD_TO_FAST_FORWARD_SPEED = intPreferencesKey("hold_to_fast_forward_speed")
+        val KEY_VIDEO_SORT_OPTION = stringPreferencesKey("video_sort_option")
     }
 
     override val userSettings: Flow<UserSettings> = context.dataStore.data
@@ -118,7 +120,10 @@ class SettingsRepositoryImpl @Inject constructor(
                 liquidGlassEnabled = preferences[KEY_LIQUID_GLASS] ?: true,
                 removeDynamicBlur = preferences[KEY_REMOVE_DYNAMIC_BLUR] ?: false,
                 removeAllAnimations = preferences[KEY_REMOVE_ALL_ANIMATIONS] ?: false,
-                holdToFastForwardSpeed = preferences[KEY_HOLD_TO_FAST_FORWARD_SPEED] ?: 0
+                holdToFastForwardSpeed = preferences[KEY_HOLD_TO_FAST_FORWARD_SPEED] ?: 0,
+                videoSortOption = runCatching {
+                    VideoSortOption.valueOf(preferences[KEY_VIDEO_SORT_OPTION] ?: VideoSortOption.TITLE_ASC.name)
+                }.getOrDefault(VideoSortOption.TITLE_ASC)
             )
         }
         .flowOn(dispatchers.io)
@@ -290,6 +295,11 @@ class SettingsRepositoryImpl @Inject constructor(
     override suspend fun updateHoldToFastForwardSpeed(speed: Int) {
         logger.i(TAG, "updateHoldToFastForwardSpeed: $speed")
         edit(KEY_HOLD_TO_FAST_FORWARD_SPEED) { it[KEY_HOLD_TO_FAST_FORWARD_SPEED] = speed }
+    }
+
+    override suspend fun updateVideoSortOption(option: VideoSortOption) {
+        logger.i(TAG, "updateVideoSortOption: $option")
+        edit(KEY_VIDEO_SORT_OPTION) { it[KEY_VIDEO_SORT_OPTION] = option.name }
     }
 
     /**

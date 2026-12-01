@@ -308,12 +308,12 @@ class ChapterExtractor @Inject constructor(
         }
 
         if (!hasExplicitOutro) {
-            val minOutroStartMs = maxOf((videoDurationMs * 0.70).toLong(), videoDurationMs - 600_000L)
-            val maxOutroDurMs = if (videoDurationMs >= 2_400_000L) 600_000L else 240_000L
+            val minOutroStartMs = maxOf((videoDurationMs * 0.65).toLong(), videoDurationMs - 900_000L)
+            val maxOutroDurMs = if (videoDurationMs >= 2_400_000L) 900_000L else 300_000L
             val candidateIndices = listOfNotNull(
                 updated.lastIndex.takeIf { it >= 1 },
                 (updated.lastIndex - 1).takeIf {
-                    it >= 1 && (updated.last().endTimeMs - updated.last().startTimeMs) <= 40_000L
+                    it >= 1 && (updated.last().endTimeMs - updated.last().startTimeMs) <= 120_000L
                 }
             )
             for (idx in candidateIndices) {
@@ -325,7 +325,7 @@ class ChapterExtractor @Inject constructor(
                 if (ch.type == ChapterType.REGULAR &&
                     MediaChapter.isGenericTitle(ch.title) &&
                     ch.startTimeMs >= minOutroStartMs &&
-                    segDur in 40_000L..maxOutroDurMs &&
+                    segDur in 20_000L..maxOutroDurMs &&
                     hasLongBodyBefore
                 ) {
                     updated[idx] = ch.copy(title = "Outro", type = ChapterType.OUTRO)

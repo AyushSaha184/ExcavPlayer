@@ -248,7 +248,7 @@ fun SettingsScreen(
                 SettingsNavRow(
                     icon = Icons.Default.FastForward,
                     title = "Hold to fast forward",
-                    subtitle = null,
+                    subtitle = if (settings.holdToFastForwardSpeed == 0) "Off" else "${settings.holdToFastForwardSpeed}x",
                     onClick = { activeDialog = SettingDialog.HOLD_TO_FAST_FORWARD }
                 )
             }
@@ -263,7 +263,7 @@ fun SettingsScreen(
                 SettingsSwitchRow(
                     icon = SfIcons.AutoAwesome,
                     title = "Liquid Glass",
-                    subtitle = if (glassSupported) "Live refracting glass on bars, menus, and popups. Uses more battery" else "Requires Android 12 or newer",
+                    subtitle = if (glassSupported) "Live refracting glass on bars, menus, and popups (Uses more battery)" else "Requires Android 12 or newer",
                     checked = isLiquidGlassActive,
                     enabled = glassSupported,
                     onCheckedChange = { vm.setLiquidGlassEnabled(it) }
