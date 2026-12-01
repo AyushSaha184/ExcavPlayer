@@ -34,9 +34,13 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
@@ -94,6 +98,7 @@ import androidx.core.graphics.drawable.toBitmap
 import com.excavplayer.R
 import com.excavplayer.domain.model.Folder
 import com.excavplayer.domain.model.Video
+import com.excavplayer.media.metadata.VideoMediaInfoInspector
 import com.excavplayer.media.thumbnail.SeekPreviewLoader
 import com.excavplayer.media.thumbnail.ThumbnailLoader
 import com.excavplayer.ui.UserMessage
@@ -2153,51 +2158,120 @@ fun VideoOptionsMenu(
 
 @Composable
 fun VideoPropertiesDialog(video: Video, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var detailed by remember(video.id) { mutableStateOf(VideoMediaInfoInspector.getCached(video)) }
+
+    LaunchedEffect(video.id, video.dateModifiedSeconds) {
+        if (detailed == null) {
+            detailed = VideoMediaInfoInspector.inspect(context, video)
+        }
+    }
+
+    val effectiveWidth = if (video.width > 0) video.width else (detailed?.width ?: 0)
+    val effectiveHeight = if (video.height > 0) video.height else (detailed?.height ?: 0)
+    val effectiveBitrate = video.bitrate?.takeIf { it > 0L }
+        ?: detailed?.videoBitrateBps
+        ?: if (video.durationMs > 0L && video.sizeBytes > 0L) {
+            (video.sizeBytes * 8_000L) / video.durationMs
+        } else null
+    val effectiveFps = video.frameRate?.takeIf { it > 0f } ?: detailed?.frameRate
+    val resBadge = formatResolution(effectiveWidth, effectiveHeight)
+    val resolutionText = when {
+        effectiveWidth > 0 && effectiveHeight > 0 && resBadge != null -> "$effectiveWidth × $effectiveHeight ($resBadge)"
+        effectiveWidth > 0 && effectiveHeight > 0 -> "$effectiveWidth × $effectiveHeight"
+        resBadge != null -> resBadge
+        else -> "Standard"
+    }
+    val aspectText = VideoMediaInfoInspector.formatAspectRatio(effectiveWidth, effectiveHeight)
+    val containerLabel = detailed?.containerFormat?.let { "${video.fileFormat} ($it)" }
+        ?: video.mimeType.takeIf { it.isNotBlank() && it != "video/*" }?.let { "${video.fileFormat} ($it)" }
+        ?: video.fileFormat
+    val watchStatus = when {
+        video.isCompleted -> "Completed"
+        video.resumePositionMs != null && video.resumePositionMs > 0L -> "In progress (${formatDuration(video.resumePositionMs)} / ${video.formattedDuration})"
+        else -> null
+    }
+
     ExcavGlassDialog(onDismissRequest = onDismiss) {
         Column(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "File Properties",
-                    color = ExcavPalette.Text,
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 19.sp
-                    ),
-                    modifier = Modifier.padding(bottom = 14.dp)
-                )
+            Text(
+                text = "File Properties",
+                color = ExcavPalette.Text,
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 19.sp
+                ),
+                modifier = Modifier.padding(bottom = 14.dp)
+            )
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    PropertyItem(label = "Title", value = video.displayName)
-                    PropertyItem(label = "Resolution", value = formatResolution(video.width, video.height) ?: "Standard")
-                    PropertyItem(label = "Duration", value = video.formattedDuration)
-                    PropertyItem(label = "File Size", value = formatFileSize(video.sizeBytes))
-                    PropertyItem(label = "Format", value = video.fileFormat)
-                    if (video.folderName.isNotBlank()) {
-                        PropertyItem(label = "Folder", value = video.folderName)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                PropertyItem(label = "Title", value = video.displayName)
+                PropertyItem(label = "Format", value = containerLabel)
+                PropertyItem(label = "Resolution", value = resolutionText)
+                aspectText?.let { PropertyItem(label = "Aspect Ratio", value = it) }
+                PropertyItem(label = "Duration", value = video.formattedDuration)
+                PropertyItem(label = "File Size", value = formatFileSize(video.sizeBytes))
+                detailed?.videoCodec?.let { PropertyItem(label = "Video Codec", value = it) }
+                effectiveFps?.let { fps ->
+                    val formatted = VideoMediaInfoInspector.formatFrameRate(fps)
+                    if (formatted.isNotEmpty()) PropertyItem(label = "Frame Rate", value = formatted)
+                }
+                effectiveBitrate?.let { br ->
+                    val formatted = VideoMediaInfoInspector.formatBitrate(br)
+                    if (formatted.isNotEmpty()) PropertyItem(label = "Bitrate", value = formatted)
+                }
+                val effRotation = if (video.orientation != 0) video.orientation else (detailed?.rotation ?: 0)
+                if (effRotation != 0) {
+                    PropertyItem(label = "Orientation", value = "$effRotation°")
+                }
+                detailed?.let { info ->
+                    if (info.audioTracks.isNotEmpty()) {
+                        PropertyItem(
+                            label = if (info.audioTracks.size == 1) "Audio Track" else "Audio Tracks (${info.audioTracks.size})",
+                            value = info.audioTracks.joinToString("\n")
+                        )
                     }
-                    if (video.relativePath.isNotBlank()) {
-                        PropertyItem(label = "Location", value = video.relativePath)
+                    info.subtitleSummary?.let {
+                        PropertyItem(label = "Subtitles", value = it)
                     }
                 }
-
-                Spacer(Modifier.height(18.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    LiquidGlassButton(
-                        onClick = onDismiss,
-                        isPrimary = true
-                    ) {
-                        Text("Close", color = Color.White, fontWeight = FontWeight.Bold)
-                    }
+                watchStatus?.let { PropertyItem(label = "Playback Progress", value = it) }
+                VideoMediaInfoInspector.formatDateTime(video.dateModifiedSeconds)?.let {
+                    PropertyItem(label = "Date Modified", value = it)
+                }
+                VideoMediaInfoInspector.formatDateTime(video.dateAddedSeconds)?.let {
+                    PropertyItem(label = "Date Added", value = it)
+                }
+                if (video.folderName.isNotBlank()) {
+                    PropertyItem(label = "Folder", value = video.folderName)
+                }
+                val locationText = video.relativePath.ifBlank { video.folderPath }
+                if (locationText.isNotBlank()) {
+                    PropertyItem(label = "Location", value = locationText)
                 }
             }
+
+            Spacer(Modifier.height(18.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                LiquidGlassButton(
+                    onClick = onDismiss,
+                    isPrimary = true
+                ) {
+                    Text("Close", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
     }
 }
 
@@ -2800,13 +2874,39 @@ fun BatchDeleteConfirmationDialog(
 }
 
 @Composable
+fun rememberSyncedTextFieldState(
+    value: String,
+    onValueChange: (String) -> Unit
+): TextFieldState {
+    val state = remember { TextFieldState(initialText = value) }
+    val latestOnChange by rememberUpdatedState(onValueChange)
+    val latestValue by rememberUpdatedState(value)
+
+    LaunchedEffect(state) {
+        snapshotFlow { state.text.toString() }.collect { current ->
+            if (current != latestValue) {
+                latestOnChange(current)
+            }
+        }
+    }
+
+    LaunchedEffect(value) {
+        if (state.text.toString() != value) {
+            state.setTextAndPlaceCursorAtEnd(value)
+        }
+    }
+    return state
+}
+
+@Composable
 fun RenameFolderDialog(
     folder: Folder,
     onRename: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     ExcavGlassDialog(onDismissRequest = onDismiss) {
-        var text by remember(folder.path, folder.name) { mutableStateOf(folder.name) }
+        val textState = remember(folder.path, folder.name) { TextFieldState(initialText = folder.name) }
+        val textValue = textState.text.toString()
         Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = "Rename Folder",
@@ -2819,9 +2919,9 @@ fun RenameFolderDialog(
                 )
 
                 OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    singleLine = true,
+                    state = textState,
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                    scrollState = rememberScrollState(),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = ExcavPalette.Text,
                         unfocusedTextColor = ExcavPalette.Text,
@@ -2847,10 +2947,10 @@ fun RenameFolderDialog(
                         Text("Cancel", color = ExcavPalette.TextSecondary, fontWeight = FontWeight.Medium)
                     }
                     LiquidGlassButton(
-                        enabled = text.isNotBlank(),
+                        enabled = textValue.isNotBlank(),
                         onClick = {
-                            if (text.isNotBlank()) {
-                                onRename(text.trim())
+                            if (textValue.isNotBlank()) {
+                                onRename(textValue.trim())
                                 onDismiss()
                             }
                         },
@@ -2870,7 +2970,8 @@ fun RenameVideoDialog(
     onDismiss: () -> Unit
 ) {
     ExcavGlassDialog(onDismissRequest = onDismiss) {
-        var name by remember(video.id, video.displayName) { mutableStateOf(video.displayName) }
+        val nameState = remember(video.id, video.displayName) { TextFieldState(initialText = video.displayName) }
+        val nameValue = nameState.text.toString()
         Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = "Rename Video",
@@ -2883,10 +2984,10 @@ fun RenameVideoDialog(
                 )
 
                 OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
+                    state = nameState,
                     label = { Text("Video Name", color = ExcavPalette.TextMuted) },
-                    singleLine = true,
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                    scrollState = rememberScrollState(),
                     shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = ExcavPalette.Blue,
@@ -2911,9 +3012,9 @@ fun RenameVideoDialog(
                     }
                     Spacer(Modifier.width(10.dp))
                     LiquidGlassButton(
-                        enabled = name.isNotBlank() && name.trim() != video.displayName,
+                        enabled = nameValue.isNotBlank() && nameValue.trim() != video.displayName,
                         onClick = {
-                            onRename(name.trim())
+                            onRename(nameValue.trim())
                             onDismiss()
                         },
                         isPrimary = true

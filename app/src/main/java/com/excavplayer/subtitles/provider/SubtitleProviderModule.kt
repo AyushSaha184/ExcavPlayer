@@ -21,4 +21,12 @@ abstract class SubtitleProviderModule {
     @Binds
     @IntoSet
     abstract fun bindYify(impl: YifyProvider): SubtitleProvider
+
+    @Binds
+    @IntoSet
+    abstract fun bindGestdown(impl: GestdownProvider): SubtitleProvider
+
+    @Binds
+    @IntoSet
+    abstract fun bindAnimeTosho(impl: AnimeToshoProvider): SubtitleProvider
 }

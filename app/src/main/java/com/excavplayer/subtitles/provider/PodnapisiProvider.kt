@@ -36,8 +36,8 @@ class PodnapisiProvider @Inject constructor() : SubtitleProvider {
             val xml = httpGet(
                 url,
                 userAgent = "Mozilla/5.0 (Android 14; Mobile)",
-                connectTimeoutMs = 7_000,
-                readTimeoutMs = 9_000
+                connectTimeoutMs = 4_500,
+                readTimeoutMs = 6_000
             ) ?: return@withContext emptyList()
 
             parsePodnapisiXml(xml, languageCode)

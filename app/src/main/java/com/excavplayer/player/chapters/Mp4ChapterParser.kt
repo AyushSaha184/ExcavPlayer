@@ -72,6 +72,9 @@ internal object Mp4ChapterParser {
             val child = readBoxHeader(source, moovEnd) ?: break
             when (child.type) {
                 "udta" -> parseUdtaForChpl(source, child.dataStart, child.boxEnd, neroChapters)
+                "meta" -> if (child.boxEnd - child.dataStart > 12) {
+                    parseUdtaForChpl(source, child.dataStart + 4L, child.boxEnd, neroChapters)
+                }
                 "trak" -> parseTrackAtom(source, child.dataStart, child.boxEnd)?.let { tracks.add(it) }
             }
             if (child.boxEnd <= child.headerStart) break
@@ -324,9 +327,20 @@ internal object Mp4ChapterParser {
         val referencedIds = tracks.flatMap { it.chapterTrackIds }.toSet()
         if (referencedIds.isEmpty()) return emptyList()
 
-        val chapterTrack = tracks.firstOrNull {
+        val candidateTracks = tracks.filter {
             it.trackId in referencedIds && it.timescale > 0L && it.chunkOffsets.isNotEmpty()
-        } ?: return emptyList()
+        }
+        for (track in candidateTracks) {
+            val extracted = extractFromSingleChapterTrack(source, track)
+            if (extracted.isNotEmpty()) return extracted
+        }
+        return emptyList()
+    }
+
+    private fun extractFromSingleChapterTrack(
+        source: SeekableSource,
+        chapterTrack: TrackAtom
+    ): List<RawChapter> {
 
         // Expand stts -> per-sample (startMs, endMs)
         val timingSamples = mutableListOf<Pair<Long, Long>>()

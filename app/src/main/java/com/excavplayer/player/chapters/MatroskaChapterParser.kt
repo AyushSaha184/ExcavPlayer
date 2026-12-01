@@ -29,9 +29,21 @@ internal object MatroskaChapterParser {
     private const val ID_CHAP_STRING = 0x85L
     private const val ID_CHAP_LANGUAGE = 0x437CL
     private const val ID_CHAP_LANGUAGE_BCP47 = 0x437DL
+    private const val ID_INFO = 0x1549A966L
+    private const val ID_TIMECODE_SCALE = 0x2AD7B1L
+    private const val ID_DURATION = 0x4489L
+    private const val ID_CLUSTER = 0x1F43B675L
+    private const val ID_CLUSTER_TIMECODE = 0xE7L
 
     private const val MAX_TEXT_BYTES = 64 * 1024
     private const val MAX_SEGMENT_SCAN_ELEMENTS = 4096
+    private const val MAX_CLUSTER_INDEX_ENTRIES = 20_000
+
+    data class ClusterSeekIndex(
+        val timesUs: LongArray,
+        val offsets: LongArray,
+        val durationUs: Long
+    )
 
     fun looksLikeEbml(source: SeekableSource): Boolean {
         val saved = source.position
@@ -124,7 +136,44 @@ internal object MatroskaChapterParser {
             }
         }
 
+        // Pass 3: tail scan of last 512 KB for MKVs with unknown-size clusters or missing trailing SeekHead entry
+        if (fallbackChapters.isEmpty() && segmentEnd > segmentDataStart) {
+            val tailChapters = scanTrailingChapters(source, segmentDataStart, segmentEnd)
+            if (tailChapters.isNotEmpty()) return tailChapters
+        }
+
         return fallbackChapters
+    }
+
+    private fun scanTrailingChapters(
+        source: SeekableSource,
+        segmentDataStart: Long,
+        segmentEnd: Long
+    ): List<RawChapter> {
+        val scanWindow = 512L * 1024L
+        val scanStart = maxOf(segmentDataStart, segmentEnd - scanWindow)
+        val scanLen = (segmentEnd - scanStart).toInt()
+        if (scanLen < 16) return emptyList()
+
+        source.position = scanStart
+        val buf = source.readFully(scanLen) ?: return emptyList()
+
+        // Match 4-byte EBML Chapters element ID: 0x10 0x43 0xA7 0x70
+        for (i in 0..(buf.size - 8)) {
+            if (buf[i] == 0x10.toByte() &&
+                buf[i + 1] == 0x43.toByte() &&
+                buf[i + 2] == 0xA7.toByte() &&
+                buf[i + 3] == 0x70.toByte()
+            ) {
+                val candidatePos = scanStart + i + 4L
+                source.position = candidatePos
+                val elemSize = readElementSize(source) ?: continue
+                if (elemSize <= 0L || source.position + elemSize > segmentEnd) continue
+                val parsed = runCatching { parseChaptersElement(source, source.position + elemSize) }.getOrNull()
+                if (!parsed.isNullOrEmpty()) return parsed
+            }
+        }
+        return emptyList()
     }
 
     private fun parseSeekHead(
@@ -180,9 +229,11 @@ internal object MatroskaChapterParser {
             source.position = elemEnd
         }
         val visibleEditions = editions.filter { !it.isHidden && it.chapters.isNotEmpty() }
-        val chosen = visibleEditions.firstOrNull { it.isDefault }
-            ?: visibleEditions.firstOrNull()
-            ?: editions.firstOrNull { it.chapters.isNotEmpty() }
+        val chosen = visibleEditions.maxByOrNull { edition ->
+            val defaultScore = if (edition.isDefault) 1000 else 0
+            val namedScore = edition.chapters.count { it.title.isNotBlank() } * 10
+            defaultScore + namedScore + edition.chapters.size
+        } ?: editions.firstOrNull { it.chapters.isNotEmpty() }
         return chosen?.chapters.orEmpty()
     }
 
@@ -340,5 +391,123 @@ internal object MatroskaChapterParser {
             source.skip(size - capped)
         }
         return String(bytes, StandardCharsets.UTF_8).trimEnd('\u0000')
+    }
+
+    /**
+     * Scans Segment -> Cluster offsets & timecodes when an MKV lacks Cues so seeking works
+     * cleanly at Cluster boundaries instead of jumping back to 0:00.
+     */
+    fun buildClusterIndex(source: SeekableSource): ClusterSeekIndex? {
+        if (!looksLikeEbml(source)) return null
+        source.position = 0L
+        var segmentDataStart = -1L
+        var segmentEnd = source.size
+
+        var guard = 0
+        while (source.position < source.size && guard++ < 64) {
+            val id = readElementId(source) ?: break
+            val elemSize = readElementSize(source) ?: break
+            val dataStart = source.position
+            val nextPos = if (elemSize >= 0) minOf(dataStart + elemSize, source.size) else source.size
+            if (id == ID_SEGMENT) {
+                segmentDataStart = dataStart
+                segmentEnd = nextPos
+                break
+            }
+            if (elemSize < 0) break
+            source.position = nextPos
+        }
+
+        if (segmentDataStart < 0L) return null
+        source.position = segmentDataStart
+
+        var timecodeScaleNs = 1_000_000L
+        var rawDurationTicks = -1.0
+        val times = ArrayList<Long>(256)
+        val offsets = ArrayList<Long>(256)
+        var elementCount = 0
+
+        while (source.position < segmentEnd && elementCount++ < MAX_CLUSTER_INDEX_ENTRIES + 64) {
+            val elemStart = source.position
+            val id = readElementId(source) ?: break
+            val elemSize = readElementSize(source) ?: break
+            val dataStart = source.position
+            val elemEnd = if (elemSize >= 0) minOf(dataStart + elemSize, segmentEnd) else segmentEnd
+
+            when (id) {
+                ID_INFO -> {
+                    while (source.position < elemEnd) {
+                        val subId = readElementId(source) ?: break
+                        val subSize = readElementSize(source) ?: break
+                        val subDataStart = source.position
+                        if (subSize < 0 || subDataStart + subSize > elemEnd) break
+                        when (subId) {
+                            ID_TIMECODE_SCALE -> timecodeScaleNs = (readUint(source, subSize) ?: 1_000_000L).coerceAtLeast(1L)
+                            ID_DURATION -> rawDurationTicks = readFloat(source, subSize) ?: rawDurationTicks
+                        }
+                        source.position = subDataStart + subSize
+                    }
+                    source.position = elemEnd
+                }
+                ID_CLUSTER -> {
+                    var clusterTimeUs = -1L
+                    val probeLimit = minOf(dataStart + 64L, elemEnd)
+                    while (source.position < probeLimit) {
+                        val subId = readElementId(source) ?: break
+                        val subSize = readElementSize(source) ?: break
+                        val subDataStart = source.position
+                        if (subSize < 0 || subDataStart + subSize > elemEnd) break
+                        if (subId == ID_CLUSTER_TIMECODE) {
+                            val tc = readUint(source, subSize)
+                            if (tc != null) {
+                                clusterTimeUs = (tc * timecodeScaleNs) / 1000L
+                            }
+                            break
+                        }
+                        source.position = subDataStart + subSize
+                    }
+                    if (clusterTimeUs >= 0L && (times.isEmpty() || clusterTimeUs > times.last())) {
+                        times.add(clusterTimeUs)
+                        offsets.add(elemStart)
+                        if (times.size >= MAX_CLUSTER_INDEX_ENTRIES) break
+                    }
+                    if (elemSize <= 0L) break
+                    source.position = elemEnd
+                }
+                else -> {
+                    if (elemSize < 0L) break
+                    source.position = elemEnd
+                }
+            }
+        }
+
+        if (times.size < 2) return null
+
+        val infoDurUs = if (rawDurationTicks > 0.0) {
+            ((rawDurationTicks * timecodeScaleNs) / 1000.0).toLong()
+        } else 0L
+        val lastTimeUs = times.last()
+        val avgDeltaUs = ((lastTimeUs - times.first()) / (times.size - 1)).coerceAtLeast(1_000_000L)
+        val estimatedDurUs = maxOf(infoDurUs, lastTimeUs + avgDeltaUs)
+
+        return ClusterSeekIndex(
+            timesUs = times.toLongArray(),
+            offsets = offsets.toLongArray(),
+            durationUs = estimatedDurUs
+        )
+    }
+
+    private fun readFloat(source: SeekableSource, size: Long): Double? {
+        return when (size) {
+            4L -> {
+                val bits = readUint(source, 4L)?.toInt() ?: return null
+                java.lang.Float.intBitsToFloat(bits).toDouble()
+            }
+            8L -> {
+                val bits = readUint(source, 8L) ?: return null
+                java.lang.Double.longBitsToDouble(bits)
+            }
+            else -> null
+        }
     }
 }

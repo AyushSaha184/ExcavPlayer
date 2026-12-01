@@ -13,8 +13,10 @@ import androidx.media3.extractor.metadata.vorbis.VorbisComment
 import com.excavplayer.core.logging.AppLogger
 import com.excavplayer.domain.model.ChapterType
 import com.excavplayer.domain.model.MediaChapter
+import com.excavplayer.media.metadata.VideoMediaInfoInspector
 import com.excavplayer.player.chapters.ByteArraySeekableSource
 import com.excavplayer.player.chapters.ChapterExtractor
+import com.excavplayer.player.chapters.MatroskaChapterParser
 import com.excavplayer.player.chapters.RawChapter
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
@@ -472,6 +474,117 @@ class ChapterExtractorTest {
         assertEquals("Part 1", normalized[0].title)
         assertEquals(0L, normalized[0].startTimeMs)
         assertEquals(120_000L, normalized[0].endTimeMs)
+    }
+
+    @Test
+    fun testExpandedChapterKeywordsAndSkipSegmentFiltering() {
+        assertEquals(ChapterType.INTRO, MediaChapter.determineChapterType("OP1"))
+        assertEquals(ChapterType.INTRO, MediaChapter.determineChapterType("01. NCOP2"))
+        assertEquals(ChapterType.INTRO, MediaChapter.determineChapterType("Title Sequence"))
+        assertEquals(ChapterType.INTRO, MediaChapter.determineChapterType("Main Titles"))
+        assertEquals(ChapterType.RECAP, MediaChapter.determineChapterType("Previously On"))
+        assertEquals(ChapterType.RECAP, MediaChapter.determineChapterType("Story So Far"))
+        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("ED1"))
+        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("End Credits"))
+        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("Closing Theme"))
+
+        val raw = listOf(
+            RawChapter("c1", "Previously On", 0L),
+            RawChapter("c2", "OP1", 40_000L),
+            RawChapter("c3", "Part A", 130_000L),
+            RawChapter("c4", "Part B", 700_000L),
+            RawChapter("c5", "End Credits", 1_320_000L),
+            RawChapter("c6", "Next Episode Preview", 1_410_000L)
+        )
+        val normalized = extractor.sanitizeAndNormalize(raw, videoDurationMs = 1_440_000L)
+        val filtered = extractor.filterSkipSegments(normalized)
+
+        assertEquals(3, filtered.size)
+        assertEquals(ChapterType.RECAP, filtered[0].type)
+        assertEquals(0L, filtered[0].startTimeMs)
+        assertEquals(40_000L, filtered[0].endTimeMs)
+
+        assertEquals(ChapterType.INTRO, filtered[1].type)
+        assertEquals(40_000L, filtered[1].startTimeMs)
+        assertEquals(130_000L, filtered[1].endTimeMs)
+
+        assertEquals(ChapterType.OUTRO, filtered[2].type)
+        assertEquals(1_320_000L, filtered[2].startTimeMs)
+        assertEquals(1_410_000L, filtered[2].endTimeMs)
+    }
+
+    @Test
+    fun testSmartInferenceDetectsGenericIntroRecapOutro() {
+        val raw = listOf(
+            RawChapter("g1", "Chapter 1", 0L),           // 35s -> Recap
+            RawChapter("g2", "Chapter 2", 35_000L),      // 90s -> Intro
+            RawChapter("g3", "Chapter 3", 125_000L),     // 19m 55s -> Episode body
+            RawChapter("g4", "Chapter 4", 1_320_000L)    // 90s -> Outro
+        )
+        val normalized = extractor.sanitizeAndNormalize(raw, videoDurationMs = 1_410_000L)
+        val filtered = extractor.filterSkipSegments(normalized)
+
+        assertEquals(3, filtered.size)
+        assertEquals(ChapterType.RECAP, filtered[0].type)
+        assertEquals("Recap", filtered[0].title)
+        assertEquals(ChapterType.INTRO, filtered[1].type)
+        assertEquals("Intro", filtered[1].title)
+        assertEquals(35_000L, filtered[1].startTimeMs)
+        assertEquals(125_000L, filtered[1].endTimeMs)
+        assertEquals(ChapterType.OUTRO, filtered[2].type)
+        assertEquals("Outro", filtered[2].title)
+    }
+
+    @Test
+    fun testExtractMkvChaptersViaTailScanWhenClusterHasUnknownSizeAndNoSeekHead() {
+        val atom0 = ebmlElement(
+            0xB6L,
+            concat(
+                ebmlElement(0x91L, ByteArray(0)),
+                ebmlElement(0x80L, ebmlElement(0x85L, "Opening".toByteArray(StandardCharsets.UTF_8)))
+            )
+        )
+        val edition = ebmlElement(0x45B9L, atom0)
+        val chaptersElem = ebmlElement(0x1043A770L, edition)
+        // Unknown-size Cluster (0x1F43B675 + 0xFF) stops Pass 1; Pass 3 tail scan rescues trailing Chapters
+        val unknownSizeCluster = concat(rawIdBytes(0x1F43B675L), byteArrayOf(0xFF.toByte()), ByteArray(128))
+        val ebmlHeader = ebmlElement(0x1A45DFA3L, byteArrayOf(0x42, 0x86.toByte(), 0x81.toByte(), 0x01))
+        val segment = concat(rawIdBytes(0x18538067L), byteArrayOf(0xFF.toByte()), unknownSizeCluster, chaptersElem)
+        val fileBytes = concat(ebmlHeader, segment)
+
+        val raw = extractor.extractFromSeekable(ByteArraySeekableSource(fileBytes), "stream_no_seekhead.mkv")
+        assertEquals(1, raw.size)
+        assertEquals("Opening", raw[0].title)
+    }
+
+    @Test
+    fun testBuildClusterIndexForUnindexedMkvSeeking() {
+        val ebmlHeader = ebmlElement(0x1A45DFA3L, byteArrayOf(0x42, 0x86.toByte(), 0x81.toByte(), 0x01))
+        val info = ebmlElement(0x1549A966L, ebmlElement(0x2AD7B1L, uIntBytes(1_000_000L)))
+        val cluster0 = ebmlElement(0x1F43B675L, concat(ebmlElement(0xE7L, ByteArray(0)), ByteArray(24)))
+        val cluster1 = ebmlElement(0x1F43B675L, concat(ebmlElement(0xE7L, uIntBytes(10_000L)), ByteArray(24)))
+        val cluster2 = ebmlElement(0x1F43B675L, concat(ebmlElement(0xE7L, uIntBytes(20_000L)), ByteArray(24)))
+        val segment = ebmlElement(0x18538067L, concat(info, cluster0, cluster1, cluster2))
+        val fileBytes = concat(ebmlHeader, segment)
+
+        val index = MatroskaChapterParser.buildClusterIndex(ByteArraySeekableSource(fileBytes))!!
+        assertEquals(3, index.timesUs.size)
+        assertEquals(0L, index.timesUs[0])
+        assertEquals(10_000_000L, index.timesUs[1])
+        assertEquals(20_000_000L, index.timesUs[2])
+        assertTrue(index.offsets[1] > index.offsets[0])
+        assertTrue(index.offsets[2] > index.offsets[1])
+        assertTrue(index.durationUs >= 30_000_000L)
+    }
+
+    @Test
+    fun testVideoMediaInfoFormatHelpers() {
+        assertEquals("H.265 / HEVC", VideoMediaInfoInspector.formatCodecName("hevc"))
+        assertEquals("H.264 / AVC", VideoMediaInfoInspector.formatCodecName("h264"))
+        assertEquals("16:9", VideoMediaInfoInspector.formatAspectRatio(1920, 1080))
+        assertEquals("23.98 fps", VideoMediaInfoInspector.formatFrameRate(23.976f))
+        assertEquals("4.50 Mbps", VideoMediaInfoInspector.formatBitrate(4_500_000L))
+        assertEquals("640 kbps", VideoMediaInfoInspector.formatBitrate(640_000L))
     }
 
     private fun qtTextSample(title: String): ByteArray {

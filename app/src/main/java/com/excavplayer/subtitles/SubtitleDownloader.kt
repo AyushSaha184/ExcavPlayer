@@ -48,9 +48,17 @@ class SubtitleDownloader @Inject constructor(
         videoTitle: String
     ): Result<DownloadedSubtitle> = withContext(dispatchers.io) {
         runCatching {
-            val rawBytes = fetchUrlBytes(result.downloadUrl)
+            var rawBytes = fetchUrlBytes(result.downloadUrl)
             if (rawBytes.isEmpty()) {
                 throw IllegalStateException("Downloaded subtitle file is empty")
+            }
+
+            // YIFY search links often point to a detail HTML page containing the direct `.zip` link
+            if (result.provider.equals("YIFY", ignoreCase = true) && looksLikeHtml(rawBytes)) {
+                val resolvedZipUrl = extractYifyZipUrl(String(rawBytes, Charsets.UTF_8))
+                if (resolvedZipUrl != null) {
+                    rawBytes = fetchUrlBytes(resolvedZipUrl)
+                }
             }
 
             val (subBytes, resolvedExt) = extractSubtitlePayload(rawBytes, result.format)
@@ -98,9 +106,23 @@ class SubtitleDownloader @Inject constructor(
         return bytes to defaultExt.ifBlank { "srt" }
     }
 
-    private fun validateSubtitlePayload(bytes: ByteArray) {
+    private fun looksLikeHtml(bytes: ByteArray): Boolean {
         val preview = String(bytes, 0, minOf(bytes.size, 256), Charsets.UTF_8).trimStart().lowercase()
-        if (preview.startsWith("<!doctype html") || preview.startsWith("<html")) {
+        return preview.startsWith("<!doctype html") || preview.startsWith("<html")
+    }
+
+    private fun extractYifyZipUrl(html: String): String? {
+        val href = Regex("""href=["']([^"']+\.zip)["']""", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.get(1) ?: return null
+        return when {
+            href.startsWith("http", ignoreCase = true) -> href
+            href.startsWith("/") -> "https://yts-subs.com$href"
+            else -> "https://yts-subs.com/$href"
+        }
+    }
+
+    private fun validateSubtitlePayload(bytes: ByteArray) {
+        if (looksLikeHtml(bytes)) {
             throw IllegalStateException("Subtitle provider returned HTML instead of subtitle data")
         }
     }

@@ -8,6 +8,9 @@ import com.excavplayer.subtitles.OnlineSubtitleResult
 import com.excavplayer.subtitles.SubtitleSource
 import com.excavplayer.subtitles.parseSearchQuery
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
@@ -47,35 +50,40 @@ class OpenSubtitlesV3Provider @Inject constructor(
             val imdbCandidates = resolveImdbIdsWithCache(titleOnly, isEpisodeQuery)
             if (imdbCandidates.isEmpty()) return@withContext emptyList()
 
-            val collected = mutableListOf<OnlineSubtitleResult>()
             var lastError: Throwable? = null
 
-            for (imdbId in imdbCandidates.take(2)) {
-                val endpoint = if (parsed.season != null && parsed.episode != null) {
-                    "https://opensubtitles-v3.strem.io/subtitles/series/$imdbId:${parsed.season}:${parsed.episode}.json"
-                } else {
-                    "https://opensubtitles-v3.strem.io/subtitles/movie/$imdbId.json"
-                }
-
-                try {
-                    val body = httpGet(
-                        endpoint,
-                        userAgent = "Mozilla/5.0 (Android 14; Mobile)",
-                        connectTimeoutMs = 8_000,
-                        readTimeoutMs = 10_000
-                    ) ?: continue
-                    val items = parseStremioSubtitles(body, languageCode, titleOnly, parsed.formatted)
-                    if (items.isNotEmpty()) {
-                        collected.addAll(items)
-                        break
+            val candidateBatches = coroutineScope {
+                imdbCandidates.take(2).map { imdbId ->
+                    async {
+                        val endpoint = if (parsed.season != null && parsed.episode != null) {
+                            "https://opensubtitles-v3.strem.io/subtitles/series/$imdbId:${parsed.season}:${parsed.episode}.json"
+                        } else {
+                            "https://opensubtitles-v3.strem.io/subtitles/movie/$imdbId.json"
+                        }
+                        runCatching {
+                            val body = httpGet(
+                                endpoint,
+                                userAgent = "Mozilla/5.0 (Android 14; Mobile)",
+                                connectTimeoutMs = 4_500,
+                                readTimeoutMs = 6_000
+                            ) ?: return@runCatching emptyList()
+                            parseStremioSubtitles(body, languageCode, titleOnly, parsed.formatted)
+                        }
                     }
-                } catch (e: Throwable) {
-                    lastError = e
-                }
+                }.awaitAll()
+            }
+
+            val collected = mutableListOf<OnlineSubtitleResult>()
+            for (batch in candidateBatches) {
+                batch.onSuccess { items ->
+                    if (items.isNotEmpty() && collected.isEmpty()) {
+                        collected.addAll(items)
+                    }
+                }.onFailure { lastError = it }
             }
 
             if (collected.isEmpty() && lastError != null) {
-                throw lastError
+                throw lastError!!
             }
             collected
         }
@@ -100,47 +108,55 @@ class OpenSubtitlesV3Provider @Inject constructor(
         val firstChar = titleOnly.firstOrNull { it.isLetterOrDigit() }?.lowercaseChar() ?: 'a'
         val encodedTitle = urlEncode(titleOnly.lowercase()).replace("+", "%20")
 
-        val suggestBody = runCatching {
+        var imdbCandidates: List<String> = emptyList()
+        if (imdbLookupOverrideForTest != null) {
             val url = "https://v2.sg.media-imdb.com/suggestion/titles/$firstChar/$encodedTitle.json"
-            imdbLookupOverrideForTest?.invoke(url) ?: httpGet(
-                url,
-                userAgent = "Mozilla/5.0 (Android 14; Mobile) AppleWebKit/537.36",
-                connectTimeoutMs = 7_000,
-                readTimeoutMs = 8_000
-            )
-        }.getOrNull()
-
-        var imdbCandidates = parseImdbSuggestions(suggestBody, preferSeries = isEpisodeQuery)
-
-        // Fallback without trailing release year if IMDb suggest didn't match year-suffixed string
-        if (imdbCandidates.isEmpty()) {
+            val suggestBody = runCatching { imdbLookupOverrideForTest?.invoke(url) }.getOrNull()
+            imdbCandidates = parseImdbSuggestions(suggestBody, preferSeries = isEpisodeQuery)
+        } else {
             val strippedYear = titleOnly.replace(Regex("""\s+(?:19\d{2}|20\d{2})$"""), "").trim()
-            if (strippedYear.isNotBlank() && strippedYear != titleOnly) {
-                val altChar = strippedYear.firstOrNull { it.isLetterOrDigit() }?.lowercaseChar() ?: 'a'
-                val altEncoded = urlEncode(strippedYear.lowercase()).replace("+", "%20")
-                val altSuggest = runCatching {
-                    httpGet(
-                        "https://v2.sg.media-imdb.com/suggestion/titles/$altChar/$altEncoded.json",
-                        userAgent = "Mozilla/5.0 (Android 14; Mobile) AppleWebKit/537.36",
-                        connectTimeoutMs = 7_000,
-                        readTimeoutMs = 8_000
-                    )
-                }.getOrNull()
-                imdbCandidates = parseImdbSuggestions(altSuggest, preferSeries = isEpisodeQuery)
-            }
-        }
-
-        if (imdbCandidates.isEmpty()) {
             val cat = if (isEpisodeQuery) "series" else "movie"
-            val cinemetaBody = runCatching {
-                httpGet(
-                    "https://v3-cinemeta.strem.io/catalog/$cat/top/search=$encodedTitle.json",
-                    userAgent = "Mozilla/5.0 (Android 14; Mobile)",
-                    connectTimeoutMs = 7_000,
-                    readTimeoutMs = 8_000
-                )
-            }.getOrNull()
-            imdbCandidates = parseCinemetaSuggestions(cinemetaBody)
+
+            imdbCandidates = coroutineScope {
+                val primarySuggestDef = async {
+                    runCatching {
+                        httpGet(
+                            "https://v2.sg.media-imdb.com/suggestion/titles/$firstChar/$encodedTitle.json",
+                            userAgent = "Mozilla/5.0 (Android 14; Mobile) AppleWebKit/537.36",
+                            connectTimeoutMs = 4_500,
+                            readTimeoutMs = 5_500
+                        )
+                    }.getOrNull()?.let { parseImdbSuggestions(it, preferSeries = isEpisodeQuery) }.orEmpty()
+                }
+                val strippedSuggestDef = if (strippedYear.isNotBlank() && strippedYear != titleOnly) {
+                    val altChar = strippedYear.firstOrNull { it.isLetterOrDigit() }?.lowercaseChar() ?: 'a'
+                    val altEncoded = urlEncode(strippedYear.lowercase()).replace("+", "%20")
+                    async {
+                        runCatching {
+                            httpGet(
+                                "https://v2.sg.media-imdb.com/suggestion/titles/$altChar/$altEncoded.json",
+                                userAgent = "Mozilla/5.0 (Android 14; Mobile) AppleWebKit/537.36",
+                                connectTimeoutMs = 4_500,
+                                readTimeoutMs = 5_500
+                            )
+                        }.getOrNull()?.let { parseImdbSuggestions(it, preferSeries = isEpisodeQuery) }.orEmpty()
+                    }
+                } else null
+                val cinemetaDef = async {
+                    runCatching {
+                        httpGet(
+                            "https://v3-cinemeta.strem.io/catalog/$cat/top/search=$encodedTitle.json",
+                            userAgent = "Mozilla/5.0 (Android 14; Mobile)",
+                            connectTimeoutMs = 4_500,
+                            readTimeoutMs = 5_500
+                        )
+                    }.getOrNull()?.let { parseCinemetaSuggestions(it) }.orEmpty()
+                }
+
+                primarySuggestDef.await()
+                    .ifEmpty { strippedSuggestDef?.await().orEmpty() }
+                    .ifEmpty { cinemetaDef.await() }
+            }
         }
 
         if (imdbCandidates.isNotEmpty()) {

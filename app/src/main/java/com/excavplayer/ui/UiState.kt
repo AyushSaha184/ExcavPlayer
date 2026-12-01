@@ -51,6 +51,7 @@ import kotlinx.coroutines.flow.update
 import com.excavplayer.R
 import com.excavplayer.subtitles.OnlineSubtitleRepository
 import com.excavplayer.subtitles.OnlineSubtitleResult
+import com.excavplayer.subtitles.OnlineSubtitleStreamEvent
 import com.excavplayer.subtitles.SubtitleDownloader
 import com.excavplayer.subtitles.SubtitleSearchOutcome
 import com.excavplayer.subtitles.cleanVideoTitleForSubtitles
@@ -718,6 +719,10 @@ class ExcavViewModel @Inject constructor(
     }
 
     fun updateOnlineSubtitleQuery(newQuery: String) {
+        if (newQuery.isEmpty()) {
+            clearOnlineSubtitleQuery()
+            return
+        }
         _onlineSubtitleState.update { state ->
             state.copy(
                 query = newQuery,
@@ -731,7 +736,9 @@ class ExcavViewModel @Inject constructor(
         _onlineSubtitleState.update {
             it.copy(
                 query = "",
+                hasSearched = false,
                 isSearching = false,
+                results = emptyList(),
                 selectedResultId = null,
                 errorMessage = null
             )
@@ -749,51 +756,66 @@ class ExcavViewModel @Inject constructor(
                     videoId = video?.id ?: it.videoId,
                     isSearching = true,
                     hasSearched = true,
+                    results = emptyList(),
                     selectedResultId = null,
                     errorMessage = null
                 )
             }
 
             try {
-                when (val outcome = onlineSubtitleRepository.searchEnglishSubtitles(video?.id, q)) {
-                    is SubtitleSearchOutcome.Results -> {
-                        _onlineSubtitleState.update {
-                            it.copy(
-                                isSearching = false,
-                                results = outcome.items,
-                                selectedResultId = null,
-                                errorMessage = null
-                            )
+                onlineSubtitleRepository.streamEnglishSubtitles(video?.id, q).collect { event ->
+                    when (event) {
+                        is OnlineSubtitleStreamEvent.Partial -> {
+                            _onlineSubtitleState.update { state ->
+                                state.copy(
+                                    results = event.items,
+                                    errorMessage = null
+                                )
+                            }
                         }
-                    }
-                    is SubtitleSearchOutcome.NoResults -> {
-                        _onlineSubtitleState.update {
-                            it.copy(
-                                isSearching = false,
-                                results = emptyList(),
-                                selectedResultId = null,
-                                errorMessage = null
-                            )
-                        }
-                    }
-                    is SubtitleSearchOutcome.NetworkError -> {
-                        _onlineSubtitleState.update {
-                            it.copy(
-                                isSearching = false,
-                                results = emptyList(),
-                                selectedResultId = null,
-                                errorMessage = "Connection failed. Check internet and try again."
-                            )
-                        }
-                    }
-                    is SubtitleSearchOutcome.ParseError -> {
-                        _onlineSubtitleState.update {
-                            it.copy(
-                                isSearching = false,
-                                results = emptyList(),
-                                selectedResultId = null,
-                                errorMessage = "Unable to load subtitles right now."
-                            )
+                        is OnlineSubtitleStreamEvent.Completed -> {
+                            when (val outcome = event.outcome) {
+                                is SubtitleSearchOutcome.Results -> {
+                                    _onlineSubtitleState.update {
+                                        it.copy(
+                                            isSearching = false,
+                                            results = outcome.items,
+                                            selectedResultId = null,
+                                            errorMessage = null
+                                        )
+                                    }
+                                }
+                                is SubtitleSearchOutcome.NoResults -> {
+                                    _onlineSubtitleState.update {
+                                        it.copy(
+                                            isSearching = false,
+                                            results = emptyList(),
+                                            selectedResultId = null,
+                                            errorMessage = null
+                                        )
+                                    }
+                                }
+                                is SubtitleSearchOutcome.NetworkError -> {
+                                    _onlineSubtitleState.update {
+                                        it.copy(
+                                            isSearching = false,
+                                            results = emptyList(),
+                                            selectedResultId = null,
+                                            errorMessage = "Connection failed. Check internet and try again."
+                                        )
+                                    }
+                                }
+                                is SubtitleSearchOutcome.ParseError -> {
+                                    _onlineSubtitleState.update {
+                                        it.copy(
+                                            isSearching = false,
+                                            results = emptyList(),
+                                            selectedResultId = null,
+                                            errorMessage = "Unable to load subtitles right now."
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

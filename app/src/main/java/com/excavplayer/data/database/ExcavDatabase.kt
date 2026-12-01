@@ -38,7 +38,7 @@ import com.excavplayer.data.database.entity.VideoEntity
         VideoChapterCacheEntity::class,
         ImdbTitleCacheEntity::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = true
 )
 abstract class ExcavDatabase : RoomDatabase() {
@@ -172,6 +172,13 @@ abstract class ExcavDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Invalidate pre-filter chapter cache so videos re-extract Intro/Recap/Outro only
+                db.execSQL("DELETE FROM `video_chapter_cache`")
+            }
+        }
+
         internal fun installCacheCleanupTrigger(db: SupportSQLiteDatabase) {
             db.execSQL("DROP TRIGGER IF EXISTS `trg_cleanup_online_sub_cache_on_video_delete`")
             db.execSQL(
@@ -192,7 +199,7 @@ abstract class ExcavDatabase : RoomDatabase() {
                 ExcavDatabase::class.java,
                 DATABASE_NAME
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         super.onCreate(db)

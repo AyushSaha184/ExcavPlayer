@@ -1,6 +1,7 @@
 package com.excavplayer.player.chapters
 
 import android.content.Context
+import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.Metadata
 import androidx.media3.common.Tracks
@@ -11,8 +12,11 @@ import androidx.media3.extractor.metadata.id3.CommentFrame
 import androidx.media3.extractor.metadata.id3.TextInformationFrame
 import androidx.media3.extractor.metadata.vorbis.VorbisComment
 import com.excavplayer.core.logging.AppLogger
+import com.excavplayer.domain.model.ChapterType
 import com.excavplayer.domain.model.MediaChapter
 import dagger.hilt.android.qualifiers.ApplicationContext
+import io.github.anilbeesetti.nextlib.mediainfo.MediaInfo
+import io.github.anilbeesetti.nextlib.mediainfo.MediaInfoBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -57,18 +61,65 @@ class ChapterExtractor @Inject constructor(
             }
 
             // 2. Parse container directly over SeekableSource (local path or SAF/MediaStore content:// FD)
-            val source = SeekableSourceOpener.open(context, uriString, localPath) ?: return@withContext emptyList()
-            source.use { seekable ->
-                val raw = extractFromSeekable(seekable, uriHint = localPath ?: uriString)
-                if (raw.isNotEmpty()) {
-                    val normalized = sanitizeAndNormalize(raw, videoDurationMs)
-                    logger.i(TAG, "Extracted ${normalized.size} container chapters for $uriString")
-                    normalized
-                } else {
-                    emptyList()
+            val source = SeekableSourceOpener.open(context, uriString, localPath)
+            val containerRaw = if (source != null) {
+                source.use { seekable ->
+                    extractFromSeekable(seekable, uriHint = localPath ?: uriString)
                 }
+            } else {
+                emptyList()
             }
+
+            if (containerRaw.isNotEmpty()) {
+                val normalized = sanitizeAndNormalize(containerRaw, videoDurationMs)
+                logger.i(TAG, "Extracted ${normalized.size} container chapters for $uriString")
+                return@withContext normalized
+            }
+
+            // 3. FFmpeg (nextlib-mediainfo) fallback for additional containers (AVI, TS, OGM, FLV, edge-case MKV/MP4)
+            val mediaInfoRaw = extractWithMediaInfoFallback(uriString, localPath)
+            if (mediaInfoRaw.first.isNotEmpty()) {
+                val resolvedDuration = videoDurationMs?.takeIf { it > 0L } ?: mediaInfoRaw.second
+                val normalized = sanitizeAndNormalize(mediaInfoRaw.first, resolvedDuration)
+                logger.i(TAG, "Extracted ${normalized.size} chapters via MediaInfo fallback for $uriString")
+                return@withContext normalized
+            }
+
+            emptyList()
         }
+
+    private fun extractWithMediaInfoFallback(
+        uriString: String,
+        localPath: String?
+    ): Pair<List<RawChapter>, Long?> {
+        return runCatching {
+            var mediaInfo: MediaInfo? = null
+            try {
+                mediaInfo = if (localPath != null && File(localPath).exists()) {
+                    MediaInfoBuilder().from(localPath).build()
+                } else {
+                    val uri = Uri.parse(uriString)
+                    context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                        MediaInfoBuilder().from(pfd).build()
+                    }
+                }
+                val info = mediaInfo ?: return emptyList<RawChapter>() to null
+                val raw = info.chapters.mapIndexedNotNull { idx, ch ->
+                    if (ch.start < 0L) null
+                    else RawChapter(
+                        id = "ff_ch_${ch.index}_$idx",
+                        title = ch.title.orEmpty(),
+                        startTimeMs = ch.start,
+                        endTimeMs = if (ch.end > ch.start) ch.end else -1L
+                    )
+                }
+                val dur = info.duration.takeIf { it > 0L }
+                raw to dur
+            } finally {
+                runCatching { mediaInfo?.release() }
+            }
+        }.getOrElse { emptyList<RawChapter>() to null }
+    }
 
     internal fun extractFromSeekable(source: SeekableSource, uriHint: String = ""): List<RawChapter> {
         val ext = uriHint.substringAfterLast('.', "").lowercase()
@@ -194,7 +245,96 @@ class ChapterExtractor @Inject constructor(
                 )
             )
         }
-        return normalized
+        return inferGenericSegmentTypes(normalized, validDuration)
+    }
+
+    /**
+     * Filters normalized chapters strictly to Intro, Recap, and Outro segments.
+     */
+    fun filterSkipSegments(chapters: List<MediaChapter>): List<MediaChapter> {
+        return chapters.filter {
+            it.type == ChapterType.INTRO ||
+                it.type == ChapterType.RECAP ||
+                it.type == ChapterType.OUTRO
+        }
+    }
+
+    private fun inferGenericSegmentTypes(
+        chapters: List<MediaChapter>,
+        videoDurationMs: Long?
+    ): List<MediaChapter> {
+        if (chapters.size < 3 || videoDurationMs == null || videoDurationMs < 360_000L) {
+            return chapters
+        }
+
+        val updated = chapters.toMutableList()
+        val hasExplicitIntro = updated.any { it.type == ChapterType.INTRO }
+        val hasExplicitOutro = updated.any { it.type == ChapterType.OUTRO }
+        val hasExplicitRecap = updated.any { it.type == ChapterType.RECAP }
+
+        var introIndex = updated.indexOfFirst { it.type == ChapterType.INTRO }
+        if (!hasExplicitIntro) {
+            val earlyWindowMs = minOf((videoDurationMs * 0.25).toLong(), 360_000L)
+            for (i in 0 until updated.lastIndex) {
+                val ch = updated[i]
+                val segDur = ch.endTimeMs - ch.startTimeMs
+                if (ch.type == ChapterType.REGULAR &&
+                    MediaChapter.isGenericTitle(ch.title) &&
+                    ch.startTimeMs <= earlyWindowMs &&
+                    segDur in 40_000L..150_000L
+                ) {
+                    val hasLongBodyAfter = (i + 1 until updated.size).any { j ->
+                        (updated[j].endTimeMs - updated[j].startTimeMs) >= 180_000L
+                    }
+                    if (hasLongBodyAfter) {
+                        updated[i] = ch.copy(title = "Intro", type = ChapterType.INTRO)
+                        introIndex = i
+                        break
+                    }
+                }
+            }
+        }
+
+        if (!hasExplicitRecap && introIndex > 0) {
+            val first = updated[introIndex - 1]
+            val segDur = first.endTimeMs - first.startTimeMs
+            if (first.type == ChapterType.REGULAR &&
+                MediaChapter.isGenericTitle(first.title) &&
+                first.startTimeMs <= 15_000L &&
+                segDur in 15_000L..75_000L
+            ) {
+                updated[introIndex - 1] = first.copy(title = "Recap", type = ChapterType.RECAP)
+            }
+        }
+
+        if (!hasExplicitOutro) {
+            val minOutroStartMs = maxOf((videoDurationMs * 0.70).toLong(), videoDurationMs - 600_000L)
+            val maxOutroDurMs = if (videoDurationMs >= 2_400_000L) 600_000L else 240_000L
+            val candidateIndices = listOfNotNull(
+                updated.lastIndex.takeIf { it >= 1 },
+                (updated.lastIndex - 1).takeIf {
+                    it >= 1 && (updated.last().endTimeMs - updated.last().startTimeMs) <= 40_000L
+                }
+            )
+            for (idx in candidateIndices) {
+                val ch = updated[idx]
+                val segDur = ch.endTimeMs - ch.startTimeMs
+                val hasLongBodyBefore = (0 until idx).any { j ->
+                    (updated[j].endTimeMs - updated[j].startTimeMs) >= 180_000L
+                }
+                if (ch.type == ChapterType.REGULAR &&
+                    MediaChapter.isGenericTitle(ch.title) &&
+                    ch.startTimeMs >= minOutroStartMs &&
+                    segDur in 40_000L..maxOutroDurMs &&
+                    hasLongBodyBefore
+                ) {
+                    updated[idx] = ch.copy(title = "Outro", type = ChapterType.OUTRO)
+                    break
+                }
+            }
+        }
+
+        return updated
     }
 
     private fun sanitizeTitle(rawTitle: String, index: Int): String {

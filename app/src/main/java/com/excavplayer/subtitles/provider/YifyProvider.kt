@@ -29,8 +29,8 @@ class YifyProvider @Inject constructor() : SubtitleProvider {
             val html = httpGet(
                 "https://yts-subs.com/search/${urlEncode(titleOnly)}",
                 userAgent = "Mozilla/5.0 (Android 14; Mobile)",
-                connectTimeoutMs = 6_000,
-                readTimeoutMs = 8_000
+                connectTimeoutMs = 4_500,
+                readTimeoutMs = 6_000
             ) ?: return@withContext emptyList()
 
             parseYifyHtml(html, languageCode)

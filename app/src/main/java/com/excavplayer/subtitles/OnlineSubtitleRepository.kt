@@ -10,9 +10,11 @@ import com.excavplayer.data.database.entity.DownloadedSubtitleEntity
 import com.excavplayer.data.database.entity.OnlineSubtitleCacheEntity
 import com.excavplayer.subtitles.provider.SubtitleProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.last
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
@@ -38,7 +40,7 @@ class OnlineSubtitleRepository @Inject constructor(
 ) {
     companion object {
         private const val TAG = "OnlineSubtitleRepository"
-        private const val PROVIDER_TIMEOUT_MS = 12_000L
+        private const val PROVIDER_TIMEOUT_MS = 8_500L
         private val CacheJson = Json { ignoreUnknownKeys = true }
     }
 
@@ -54,74 +56,141 @@ class OnlineSubtitleRepository @Inject constructor(
     suspend fun searchEnglishSubtitles(
         videoId: String?,
         query: String
-    ): SubtitleSearchOutcome = withContext(dispatchers.io) {
+    ): SubtitleSearchOutcome {
+        val lastEvent = streamEnglishSubtitles(videoId, query).last()
+        return (lastEvent as OnlineSubtitleStreamEvent.Completed).outcome
+    }
+
+    /**
+     * Streams English subtitle results progressively from all configured keyless providers
+     * through a single ordered queue channel so partial results appear immediately without
+     * duplicate keys or UI overlap glitches.
+     */
+    fun streamEnglishSubtitles(
+        videoId: String?,
+        query: String
+    ): Flow<OnlineSubtitleStreamEvent> = channelFlow {
         val cleanQuery = query.trim()
-        if (cleanQuery.isBlank()) return@withContext SubtitleSearchOutcome.NoResults
+        if (cleanQuery.isBlank()) {
+            send(OnlineSubtitleStreamEvent.Completed(SubtitleSearchOutcome.NoResults))
+            return@channelFlow
+        }
 
         val normalizedKey = normalizeQueryKey(cleanQuery)
         if (!videoId.isNullOrBlank()) {
-            val cached = runCatching { cacheDao.getCached(videoId, normalizedKey) }.getOrNull()
+            val cached = withContext(dispatchers.io) {
+                runCatching { cacheDao.getCached(videoId, normalizedKey) }.getOrNull()
+            }
             if (cached != null) {
                 val decoded = runCatching {
                     CacheJson.decodeFromString<List<OnlineSubtitleResult>>(cached.resultsJson)
                 }.getOrNull()
                 if (decoded != null) {
                     logger.d(TAG, "Cache hit for video=$videoId query='$cleanQuery' (${decoded.size} items)")
-                    return@withContext if (decoded.isEmpty()) {
+                    val outcome = if (decoded.isEmpty()) {
                         SubtitleSearchOutcome.NoResults
                     } else {
                         SubtitleSearchOutcome.Results(decoded)
                     }
+                    send(OnlineSubtitleStreamEvent.Completed(outcome))
+                    return@channelFlow
                 }
             }
         }
 
-        coroutineScope {
-            val attempts = providers.map { provider ->
-                async {
-                    provider.source to runCatching {
-                        withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
-                            provider.search(cleanQuery, "en")
-                        } ?: throw IOException("Timed out")
-                    }
-                }
-            }.awaitAll()
+        if (providers.isEmpty()) {
+            send(OnlineSubtitleStreamEvent.Completed(SubtitleSearchOutcome.NoResults))
+            return@channelFlow
+        }
 
-            val failures = mutableListOf<Pair<SubtitleSource, Throwable>>()
-            val collected = attempts.flatMap { (source, result) ->
-                result.getOrElse { err ->
-                    logger.w(TAG, "Provider ${source.displayName} failed: ${err.message}")
-                    failures.add(source to err)
-                    emptyList()
+        val queue = Channel<Pair<SubtitleSource, Result<List<OnlineSubtitleResult>>>>(capacity = Channel.UNLIMITED)
+        providers.forEach { provider ->
+            launch(dispatchers.io) {
+                val attempt = runCatching {
+                    withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
+                        provider.search(cleanQuery, "en")
+                    } ?: throw IOException("Timed out")
                 }
+                queue.send(provider.source to attempt)
+            }
+        }
+
+        val seenUrls = HashSet<String>()
+        val seenIds = HashSet<String>()
+        val accumulated = mutableListOf<OnlineSubtitleResult>()
+        val failures = mutableListOf<Pair<SubtitleSource, Throwable>>()
+
+        repeat(providers.size) {
+            val (source, result) = queue.receive()
+            val batch = result.getOrElse { err ->
+                logger.w(TAG, "Provider ${source.displayName} failed: ${err.message}")
+                failures.add(source to err)
+                emptyList()
             }
 
-            val englishFiltered = collected
-                .filter { it.languageCode.equals("en", ignoreCase = true) || it.language.equals("English", ignoreCase = true) }
-                .distinctBy { it.downloadUrl.lowercase() }
-                .sortedWith(compareBy<OnlineSubtitleResult> { it.title.lowercase() }.thenBy { it.provider })
+            var addedAny = false
+            for (item in batch) {
+                val isEnglish = item.languageCode.equals("en", ignoreCase = true) ||
+                    item.language.equals("English", ignoreCase = true)
+                if (!isEnglish) continue
 
-            if (englishFiltered.isNotEmpty()) {
-                if (!videoId.isNullOrBlank()) {
-                    persistCache(videoId, normalizedKey, cleanQuery, englishFiltered)
-                }
-                return@coroutineScope SubtitleSearchOutcome.Results(englishFiltered)
-            }
+                val urlKey = item.downloadUrl.trim().lowercase()
+                if (urlKey.isEmpty() || !seenUrls.add(urlKey)) continue
 
-            if (failures.isNotEmpty() && failures.size == attempts.size) {
-                val ioFailure = failures.firstOrNull { it.second is IOException }?.second
-                return@coroutineScope if (ioFailure != null) {
-                    SubtitleSearchOutcome.NetworkError(ioFailure)
+                val uniqueId = if (seenIds.add(item.id)) {
+                    item.id
                 } else {
-                    SubtitleSearchOutcome.ParseError(failures.map { "${it.first.displayName}: ${it.second.message}" })
+                    val alt = "${item.id}_${kotlin.math.abs(urlKey.hashCode())}"
+                    var candidate = alt
+                    var suffix = 1
+                    while (!seenIds.add(candidate)) {
+                        candidate = "${alt}_${suffix++}"
+                    }
+                    candidate
                 }
+
+                accumulated.add(if (uniqueId == item.id) item else item.copy(id = uniqueId))
+                addedAny = true
             }
 
+            if (addedAny) {
+                val sortedSnapshot = accumulated
+                    .sortedWith(compareBy<OnlineSubtitleResult> { it.title.lowercase() }.thenBy { it.provider })
+                send(OnlineSubtitleStreamEvent.Partial(sortedSnapshot))
+            }
+        }
+        queue.close()
+
+        val finalSorted = accumulated
+            .sortedWith(compareBy<OnlineSubtitleResult> { it.title.lowercase() }.thenBy { it.provider })
+
+        if (finalSorted.isNotEmpty()) {
             if (!videoId.isNullOrBlank()) {
+                withContext(dispatchers.io) {
+                    persistCache(videoId, normalizedKey, cleanQuery, finalSorted)
+                }
+            }
+            send(OnlineSubtitleStreamEvent.Completed(SubtitleSearchOutcome.Results(finalSorted)))
+            return@channelFlow
+        }
+
+        if (failures.isNotEmpty() && failures.size == providers.size) {
+            val ioFailure = failures.firstOrNull { it.second is IOException }?.second
+            val errOutcome = if (ioFailure != null) {
+                SubtitleSearchOutcome.NetworkError(ioFailure)
+            } else {
+                SubtitleSearchOutcome.ParseError(failures.map { "${it.first.displayName}: ${it.second.message}" })
+            }
+            send(OnlineSubtitleStreamEvent.Completed(errOutcome))
+            return@channelFlow
+        }
+
+        if (!videoId.isNullOrBlank()) {
+            withContext(dispatchers.io) {
                 persistCache(videoId, normalizedKey, cleanQuery, emptyList())
             }
-            SubtitleSearchOutcome.NoResults
         }
+        send(OnlineSubtitleStreamEvent.Completed(SubtitleSearchOutcome.NoResults))
     }
 
     suspend fun recordDownloadedSubtitle(

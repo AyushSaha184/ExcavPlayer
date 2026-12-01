@@ -54,6 +54,7 @@
 -keepclassmembers class androidx.media3.** {
     public <init>(...);
 }
+-keep class io.github.anilbeesetti.nextlib.mediainfo.** { *; }
 
 # -----------------------------------------------------------------------------
 # AndroidX Room

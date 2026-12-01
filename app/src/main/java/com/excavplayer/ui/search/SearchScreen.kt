@@ -16,10 +16,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
@@ -266,13 +268,15 @@ fun SearchScreen(
                                             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp)
                                         )
                                     }
+                                    val searchFieldState = rememberSyncedTextFieldState(query, onQueryChange)
+                                    val searchScrollState = rememberScrollState()
                                     BasicTextField(
-                                        value = query,
-                                        onValueChange = onQueryChange,
+                                        state = searchFieldState,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .focusRequester(focusRequester),
-                                        singleLine = true,
+                                        lineLimits = TextFieldLineLimits.SingleLine,
+                                        scrollState = searchScrollState,
                                         textStyle = MaterialTheme.typography.bodyMedium.copy(
                                             color = ExcavPalette.Text,
                                             fontSize = 14.sp

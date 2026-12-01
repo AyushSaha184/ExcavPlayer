@@ -58,6 +58,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.graphics.SolidColor
@@ -1906,7 +1907,6 @@ private fun SheetContainer(
                                 state = state,
                                 player = vm.player,
                                 vm = vm,
-                                onOpenCustomization = { onChangeSheet(PlayerSheet.SUBTITLE_CUSTOMIZATION) },
                                 onPickSubtitle = onPickSubtitle,
                                 onDismiss = onDismiss
                             )
@@ -2041,7 +2041,6 @@ private fun SubtitleSheet(
     state: PlayerState,
     player: PlayerController,
     vm: ExcavViewModel,
-    onOpenCustomization: () -> Unit = {},
     onPickSubtitle: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -2060,7 +2059,7 @@ private fun SubtitleSheet(
             .fillMaxWidth()
             .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 14.dp)
     ) {
-        // Header with Title + Style button on left, Tracks / Online Sub toggle pill top-right
+        // Header with Title on left, Tracks / Online Sub toggle pill top-right
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2068,32 +2067,16 @@ private fun SubtitleSheet(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            Text(
+                text = "Subtitles",
+                color = ExcavPalette.Text,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                ),
+                maxLines = 1,
                 modifier = Modifier.weight(1f)
-            ) {
-                Text(
-                    text = "Subtitles",
-                    color = ExcavPalette.Text,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp
-                    ),
-                    maxLines = 1
-                )
-                Spacer(Modifier.width(6.dp))
-                IconButton(
-                    onClick = onOpenCustomization,
-                    modifier = Modifier.size(26.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Palette,
-                        contentDescription = "Subtitle Style",
-                        tint = ExcavPalette.TextMuted,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            }
+            )
 
             Spacer(Modifier.width(8.dp))
 
@@ -2460,25 +2443,28 @@ private fun OnlineSubtitleTabContent(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    BasicTextField(
+                    val queryFieldState = rememberSyncedTextFieldState(
                         value = onlineState.query,
-                        onValueChange = vm::updateOnlineSubtitleQuery,
+                        onValueChange = vm::updateOnlineSubtitleQuery
+                    )
+                    val queryScrollState = rememberScrollState()
+                    BasicTextField(
+                        state = queryFieldState,
                         modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
+                        lineLimits = TextFieldLineLimits.SingleLine,
+                        scrollState = queryScrollState,
                         textStyle = MaterialTheme.typography.bodySmall.copy(
                             color = ExcavPalette.Text,
                             fontSize = 12.5.sp
                         ),
                         cursorBrush = SolidColor(Color.White),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(
-                            onSearch = {
-                                if (canSearch) {
-                                    keyboardController?.hide()
-                                    vm.searchOnlineSubtitles(state.currentVideo)
-                                }
+                        onKeyboardAction = {
+                            if (canSearch) {
+                                keyboardController?.hide()
+                                vm.searchOnlineSubtitles(state.currentVideo)
                             }
-                        )
+                        }
                     )
                 }
                 if (onlineState.query.isNotEmpty()) {
@@ -2537,6 +2523,65 @@ private fun OnlineSubtitleTabContent(
                 .border(1.dp, ExcavPalette.Line, RoundedCornerShape(14.dp))
         ) {
             when {
+                onlineState.results.isNotEmpty() -> {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false),
+                            contentPadding = PaddingValues(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            items(onlineState.results, key = { it.id }) { item ->
+                                val isSelected = onlineState.selectedResultId == item.id
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (isSelected) Color.White.copy(alpha = 0.14f) else Color.Transparent)
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (isSelected) Color.White.copy(alpha = 0.35f) else Color.Transparent,
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .clickable { vm.toggleOnlineSubtitleSelection(item.id) }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = item.title,
+                                        color = if (isSelected) Color.White else ExcavPalette.Text,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                            fontSize = 12.5.sp
+                                        ),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "${item.provider} · ${item.format.uppercase()}",
+                                        color = if (isSelected) Color.White.copy(alpha = 0.85f) else ExcavPalette.TextMuted,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                        if (onlineState.isSearching) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                RoseThreeLoader(size = 20.dp)
+                            }
+                        }
+                    }
+                }
                 onlineState.isSearching -> {
                     Box(
                         modifier = Modifier
@@ -2561,51 +2606,6 @@ private fun OnlineSubtitleTabContent(
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                             textAlign = TextAlign.Center
                         )
-                    }
-                }
-                onlineState.results.isNotEmpty() -> {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        items(onlineState.results, key = { it.id }) { item ->
-                            val isSelected = onlineState.selectedResultId == item.id
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isSelected) Color.White.copy(alpha = 0.14f) else Color.Transparent)
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (isSelected) Color.White.copy(alpha = 0.35f) else Color.Transparent,
-                                        shape = RoundedCornerShape(10.dp)
-                                    )
-                                    .clickable { vm.toggleOnlineSubtitleSelection(item.id) }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = item.title,
-                                    color = if (isSelected) Color.White else ExcavPalette.Text,
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                        fontSize = 12.5.sp
-                                    ),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = "${item.provider} · ${item.format.uppercase()}",
-                                    color = if (isSelected) Color.White.copy(alpha = 0.85f) else ExcavPalette.TextMuted,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                    maxLines = 1
-                                )
-                            }
-                        }
                     }
                 }
                 onlineState.hasSearched -> {
@@ -2855,10 +2855,23 @@ fun FloatingSkipChapterPill(
         chapters.find { curPos >= it.startTimeMs && curPos < it.endTimeMs }
     }
     val isSkippableChapter = activeChapter?.let { it.type == ChapterType.INTRO || it.type == ChapterType.OUTRO || it.type == ChapterType.RECAP } == true
+    val activeChapterId = if (isSkippableChapter) activeChapter?.id else null
+    var autoHidden by remember(activeChapterId) { mutableStateOf(false) }
+
+    LaunchedEffect(activeChapterId) {
+        if (activeChapterId != null) {
+            autoHidden = false
+            kotlinx.coroutines.delay(6_000L)
+            autoHidden = true
+        } else {
+            autoHidden = false
+        }
+    }
+
     val reducedMotion = rememberSystemReducedMotion()
 
     AnimatedVisibility(
-        visible = isSkippableChapter,
+        visible = isSkippableChapter && !autoHidden,
         enter = if (reducedMotion) EnterTransition.None else {
             slideInHorizontally(
                 initialOffsetX = { it },

@@ -25,7 +25,6 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
-import androidx.media3.extractor.DefaultExtractorsFactory
 import com.excavplayer.domain.model.UserSettings
 import com.excavplayer.core.coroutine.DispatcherProvider
 import com.excavplayer.core.logging.AppLogger
@@ -200,9 +199,10 @@ class PlayerManager @Inject constructor(
         val offsetSubtitleParserFactory = OffsetSubtitleParserFactory {
             _state.value.subtitleDelayMs * 1000L
         }
-        val extractorsFactory = DefaultExtractorsFactory()
-            .setConstantBitrateSeekingEnabled(true)
-            .setSubtitleParserFactory(offsetSubtitleParserFactory)
+        val extractorsFactory = ResilientExtractorsFactory(
+            context = context,
+            subtitleParserFactory = offsetSubtitleParserFactory
+        )
         val mediaSourceFactory = DefaultMediaSourceFactory(context, extractorsFactory)
             .setSubtitleParserFactory(offsetSubtitleParserFactory)
 
@@ -315,7 +315,9 @@ class PlayerManager @Inject constructor(
             while (isActive) {
                 if (exoPlayer.isPlaying) {
                     val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                    val dur = exoPlayer.duration.coerceAtLeast(0L)
+                    val dur = exoPlayer.duration.takeIf { it > 0L }
+                        ?: _state.value.currentVideo?.durationMs?.takeIf { it > 0L }
+                        ?: _playbackPosition.value.durationMs.coerceAtLeast(0L)
                     val buffered = exoPlayer.bufferedPosition.coerceAtLeast(0L)
                     val currentSec = pos / 1000L
 
@@ -505,14 +507,16 @@ class PlayerManager @Inject constructor(
                         val containerChapters = chapterExtractor.extractFromUri(video.uri, initialDur)
                         val activeDur = _playbackPosition.value.durationMs.takeIf { it > 0 } ?: initialDur
                         val normalized = if (containerChapters.isNotEmpty() && _state.value.currentVideo?.id == video.id) {
-                            var resultChapters = containerChapters
+                            var resultChapters = chapterExtractor.filterSkipSegments(containerChapters)
                             _state.update { current ->
                                 if (current.currentVideo?.id == video.id) {
-                                    val combined = chapterExtractor.sanitizeAndNormalize(
-                                        rawChapters = (current.chapters + containerChapters).map {
-                                            RawChapter(it.id, it.title, it.startTimeMs, it.endTimeMs)
-                                        },
-                                        videoDurationMs = activeDur
+                                    val combined = chapterExtractor.filterSkipSegments(
+                                        chapterExtractor.sanitizeAndNormalize(
+                                            rawChapters = (current.chapters + containerChapters).map {
+                                                RawChapter(it.id, it.title, it.startTimeMs, it.endTimeMs)
+                                            },
+                                            videoDurationMs = activeDur
+                                        )
                                     )
                                     resultChapters = combined
                                     current.copy(chapters = combined)
@@ -669,10 +673,14 @@ class PlayerManager @Inject constructor(
         logger.d(TAG, "resume()")
         pausedByHeadset = false
         val curVid = _state.value.currentVideo
-        if (exoPlayer.playbackState == Player.STATE_ENDED ||
-            exoPlayer.playbackState == Player.STATE_IDLE ||
-            _state.value.playback.playbackStatus == PlaybackStatus.ENDED
-        ) {
+        val resolvedDur = exoPlayer.duration.takeIf { it > 0L }
+            ?: _playbackPosition.value.durationMs.takeIf { it > 0L }
+            ?: curVid?.durationMs?.takeIf { it > 0L }
+            ?: 0L
+        val atRealEnd = exoPlayer.playbackState == Player.STATE_ENDED ||
+            (_state.value.playback.playbackStatus == PlaybackStatus.ENDED &&
+                resolvedDur > 0L && exoPlayer.currentPosition >= resolvedDur - 1_500L)
+        if (atRealEnd || exoPlayer.playbackState == Player.STATE_IDLE) {
             if (exoPlayer.currentMediaItem == null && curVid != null) {
                 exoPlayer.setMediaItem(buildMediaItem(curVid, activeExternalSubtitles.toList()))
             }
@@ -685,14 +693,22 @@ class PlayerManager @Inject constructor(
     }
 
     override fun seekTo(positionMs: Long) {
-        val dur = exoPlayer.duration.takeIf { it > 0 } ?: _playbackPosition.value.durationMs.coerceAtLeast(0L)
-        val target = positionMs.coerceIn(0L, dur.coerceAtLeast(0L))
+        val dur = exoPlayer.duration.takeIf { it > 0L }
+            ?: _playbackPosition.value.durationMs.takeIf { it > 0L }
+            ?: _state.value.currentVideo?.durationMs?.takeIf { it > 0L }
+            ?: 0L
+        val target = if (dur > 0L) positionMs.coerceIn(0L, dur) else positionMs.coerceAtLeast(0L)
         logger.d(TAG, "seekTo: $target ms")
         if (exoPlayer.playbackState == Player.STATE_IDLE) {
             exoPlayer.prepare()
         }
         exoPlayer.seekTo(target)
         _playbackPosition.value = _playbackPosition.value.copy(currentPositionMs = target, durationMs = dur)
+        if (dur > 0L && target < dur - 500L && _state.value.playback.playbackStatus == PlaybackStatus.ENDED) {
+            _state.update {
+                it.copy(playback = it.playback.copy(playbackStatus = PlaybackStatus.READY))
+            }
+        }
     }
 
     override fun seekForward(offsetMs: Long) {
@@ -1326,9 +1342,11 @@ class PlayerManager @Inject constructor(
                 }
                 if (readyDur != null && _state.value.chapters.isNotEmpty()) {
                     _state.update { current ->
-                        val reNormalized = chapterExtractor.sanitizeAndNormalize(
-                            rawChapters = current.chapters.map { RawChapter(it.id, it.title, it.startTimeMs, it.endTimeMs) },
-                            videoDurationMs = readyDur
+                        val reNormalized = chapterExtractor.filterSkipSegments(
+                            chapterExtractor.sanitizeAndNormalize(
+                                rawChapters = current.chapters.map { RawChapter(it.id, it.title, it.startTimeMs, it.endTimeMs) },
+                                videoDurationMs = readyDur
+                            )
                         )
                         current.copy(chapters = reNormalized)
                     }
@@ -1471,11 +1489,13 @@ class PlayerManager @Inject constructor(
             val dur = exoPlayer.duration.takeIf { it > 0 } ?: _state.value.currentVideo?.durationMs
             val trackChapters = chapterExtractor.extractFromTracks(tracks, dur)
             val updatedChapters = if (trackChapters.isNotEmpty()) {
-                chapterExtractor.sanitizeAndNormalize(
-                    rawChapters = (_state.value.chapters + trackChapters).map {
-                        RawChapter(it.id, it.title, it.startTimeMs, it.endTimeMs)
-                    },
-                    videoDurationMs = dur
+                chapterExtractor.filterSkipSegments(
+                    chapterExtractor.sanitizeAndNormalize(
+                        rawChapters = (_state.value.chapters + trackChapters).map {
+                            RawChapter(it.id, it.title, it.startTimeMs, it.endTimeMs)
+                        },
+                        videoDurationMs = dur
+                    )
                 )
             } else {
                 _state.value.chapters
@@ -1561,11 +1581,13 @@ class PlayerManager @Inject constructor(
             val extracted = chapterExtractor.extractFromMetadata(metadata, dur)
             if (extracted.isNotEmpty()) {
                 _state.update { current ->
-                    val combined = chapterExtractor.sanitizeAndNormalize(
-                        rawChapters = (current.chapters + extracted).map {
-                            RawChapter(it.id, it.title, it.startTimeMs, it.endTimeMs)
-                        },
-                        videoDurationMs = dur
+                    val combined = chapterExtractor.filterSkipSegments(
+                        chapterExtractor.sanitizeAndNormalize(
+                            rawChapters = (current.chapters + extracted).map {
+                                RawChapter(it.id, it.title, it.startTimeMs, it.endTimeMs)
+                            },
+                            videoDurationMs = dur
+                        )
                     )
                     current.copy(chapters = combined)
                 }
@@ -1692,16 +1714,18 @@ class PlayerManager @Inject constructor(
         if (row == null || video.dateModifiedSeconds <= 0L) return null
         if (row.dateModifiedSeconds != video.dateModifiedSeconds) return null
         return runCatching {
-            ChapterCacheJson.decodeFromString<List<CachedChapterDto>>(row.chaptersJson).map { dto ->
-                val type = runCatching { ChapterType.valueOf(dto.type) }.getOrDefault(ChapterType.REGULAR)
-                MediaChapter(
-                    id = dto.id,
-                    title = dto.title,
-                    startTimeMs = dto.startTimeMs,
-                    endTimeMs = dto.endTimeMs,
-                    type = type
-                )
-            }
+            chapterExtractor.filterSkipSegments(
+                ChapterCacheJson.decodeFromString<List<CachedChapterDto>>(row.chaptersJson).map { dto ->
+                    val type = runCatching { ChapterType.valueOf(dto.type) }.getOrDefault(ChapterType.REGULAR)
+                    MediaChapter(
+                        id = dto.id,
+                        title = dto.title,
+                        startTimeMs = dto.startTimeMs,
+                        endTimeMs = dto.endTimeMs,
+                        type = type
+                    )
+                }
+            )
         }.getOrNull()
     }
 

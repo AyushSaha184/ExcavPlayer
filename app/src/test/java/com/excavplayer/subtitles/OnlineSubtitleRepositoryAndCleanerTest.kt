@@ -14,12 +14,16 @@ import com.excavplayer.data.database.entity.VideoChapterCacheEntity
 import com.excavplayer.data.database.entity.VideoEntity
 import com.excavplayer.subtitles.provider.OpenSubtitlesV3Provider
 import com.excavplayer.subtitles.provider.SubtitleProvider
+import com.excavplayer.subtitles.provider.parseAnimeToshoJson
+import com.excavplayer.subtitles.provider.parseGestdownSubtitles
 import com.excavplayer.subtitles.provider.parseImdbSuggestions
 import com.excavplayer.subtitles.provider.parsePodnapisiXml
 import com.excavplayer.subtitles.provider.parseStremioSubtitles
 import com.excavplayer.subtitles.provider.parseYifyHtml
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -372,5 +376,115 @@ class OnlineSubtitleRepositoryAndCleanerTest {
 
         db.videoDao().deleteVideo("vid_ch")
         assertNull(db.videoChapterCacheDao().getCached("vid_ch"))
+    }
+
+    @Test
+    fun `cleanVideoTitleForSubtitles strips ADE-4kHDHub and release tags while keeping anime episode numbers`() {
+        val cleanedMovie = cleanVideoTitleForSubtitles("Dune.Part.Two.2024.(ADE-4kHDHub).1080p.HDR10.Dual.Audio.ESub.mkv")
+        assertEquals("Dune Part Two 2024", cleanedMovie.formatted)
+
+        val cleanedSpider = cleanVideoTitleForSubtitles("Spider-Man.No.Way.Home.2021.Hindi-Eng.HDHub4u.mkv")
+        assertEquals("Spider-Man No Way Home 2021", cleanedSpider.formatted)
+
+        val cleanedAnime = cleanVideoTitleForSubtitles("[SubsPlease] Solo Leveling - 08 (1080p) [9A1B2C3D].mkv")
+        assertEquals("Solo Leveling S01E08", cleanedAnime.formatted)
+        assertEquals(1, cleanedAnime.season)
+        assertEquals(8, cleanedAnime.episode)
+
+        val cleanedHyphenated = cleanVideoTitleForSubtitles("Attack.on.Titan.Ep.14.(ADE-4kHDHub).1080p.mkv")
+        assertEquals("Attack on Titan S01E14", cleanedHyphenated.formatted)
+    }
+
+    @Test
+    fun `parseGestdownSubtitles and parseAnimeToshoJson parse English direct subtitle entries`() {
+        val gestdownJson = """
+            {
+              "matchingSubtitles": [
+                {"subtitleId": "sub1", "version": "NTb", "completed": true, "hearingImpaired": false, "language": "English", "downloadUri": "/subtitles/download/sub1"},
+                {"subtitleId": "sub2", "version": "Incomplete", "completed": false, "hearingImpaired": false, "language": "English", "downloadUri": "/subtitles/download/sub2"},
+                {"subtitleId": "sub3", "version": "FR", "completed": true, "hearingImpaired": false, "language": "French", "downloadUri": "/subtitles/download/sub3"}
+              ]
+            }
+        """.trimIndent()
+        val gdResults = parseGestdownSubtitles(gestdownJson, "Severance", 2, 1, "en")
+        assertEquals(1, gdResults.size)
+        assertEquals("Severance S02E01 NTb", gdResults[0].title)
+        assertEquals("https://api.gestdown.info/subtitles/download/sub1", gdResults[0].downloadUrl)
+
+        val animeJson = """
+            [
+              {
+                "title": "[SubsPlease] Solo Leveling - 08 (1080p)",
+                "attachments": [
+                  {"url": "https://animetosho.org/storage/att/sub_en.ass", "filename": "Solo.Leveling.08.ass"},
+                  {"url": "https://animetosho.org/storage/att/sub_es.ass", "filename": "Solo.Leveling.08.spa.ass"},
+                  {"url": "https://animetosho.org/storage/att/fonts.7z", "filename": "fonts.7z"}
+                ]
+              }
+            ]
+        """.trimIndent()
+        val atResults = parseAnimeToshoJson(animeJson, "en")
+        assertEquals(1, atResults.size)
+        assertEquals("ass", atResults[0].format)
+        assertEquals("https://animetosho.org/storage/att/sub_en.ass", atResults[0].downloadUrl)
+    }
+
+    @Test
+    fun `streamEnglishSubtitles emits progressive partial batches with unique IDs`() = runBlocking {
+        val fastProvider = object : SubtitleProvider {
+            override val source = SubtitleSource.PODNAPISI
+            override suspend fun search(query: String, languageCode: String): List<OnlineSubtitleResult> {
+                return listOf(
+                    OnlineSubtitleResult(
+                        id = "dup_id",
+                        provider = "Podnapisi",
+                        title = "B Release",
+                        fileName = "b.srt",
+                        downloadUrl = "https://example.com/b.srt"
+                    )
+                )
+            }
+        }
+        val slowProvider = object : SubtitleProvider {
+            override val source = SubtitleSource.GESTDOWN
+            override suspend fun search(query: String, languageCode: String): List<OnlineSubtitleResult> {
+                delay(40L)
+                return listOf(
+                    OnlineSubtitleResult(
+                        id = "dup_id",
+                        provider = "Gestdown",
+                        title = "A Release",
+                        fileName = "a.srt",
+                        downloadUrl = "https://example.com/a.srt"
+                    ),
+                    OnlineSubtitleResult(
+                        id = "dup_url",
+                        provider = "Gestdown",
+                        title = "Duplicate URL",
+                        fileName = "b.srt",
+                        downloadUrl = "https://example.com/b.srt"
+                    )
+                )
+            }
+        }
+        val repo = OnlineSubtitleRepository(
+            context = context,
+            providers = setOf(fastProvider, slowProvider),
+            cacheDao = db.onlineSubtitleCacheDao(),
+            subtitlePreferenceDao = db.subtitlePreferenceDao(),
+            dispatchers = TestDispatchers(),
+            logger = TestLogger()
+        )
+
+        val events = repo.streamEnglishSubtitles(videoId = null, query = "Show S01E01").toList()
+        val partials = events.filterIsInstance<OnlineSubtitleStreamEvent.Partial>()
+        val completed = events.last() as OnlineSubtitleStreamEvent.Completed
+        assertEquals(2, partials.size)
+        assertEquals(1, partials[0].items.size)
+        assertEquals(2, partials[1].items.size)
+        val resultItems = (completed.outcome as SubtitleSearchOutcome.Results).items
+        assertEquals(2, resultItems.size)
+        assertEquals(2, resultItems.map { it.id }.toSet().size)
+        assertEquals(listOf("A Release", "B Release"), resultItems.map { it.title })
     }
 }
