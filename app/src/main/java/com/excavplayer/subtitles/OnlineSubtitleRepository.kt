@@ -40,7 +40,8 @@ class OnlineSubtitleRepository @Inject constructor(
 ) {
     companion object {
         private const val TAG = "OnlineSubtitleRepository"
-        private const val PROVIDER_TIMEOUT_MS = 8_500L
+        private const val PROVIDER_TIMEOUT_MS = 15_000L
+        private const val CACHE_PREFIX = "v2:"
         private val CacheJson = Json { ignoreUnknownKeys = true }
     }
 
@@ -50,8 +51,15 @@ class OnlineSubtitleRepository @Inject constructor(
             if (videoId.isBlank() || normalized.isBlank()) return@withContext null
             val cached = runCatching { cacheDao.getCached(videoId, normalized) }.getOrNull()
                 ?: return@withContext null
-            runCatching { CacheJson.decodeFromString<List<OnlineSubtitleResult>>(cached.resultsJson) }.getOrNull()
+            decodeCachePayload(cached.resultsJson)
         }
+
+    private fun decodeCachePayload(raw: String): List<OnlineSubtitleResult>? {
+        if (!raw.startsWith(CACHE_PREFIX)) return null
+        return runCatching {
+            CacheJson.decodeFromString<List<OnlineSubtitleResult>>(raw.removePrefix(CACHE_PREFIX))
+        }.getOrNull()
+    }
 
     suspend fun searchEnglishSubtitles(
         videoId: String?,
@@ -82,9 +90,7 @@ class OnlineSubtitleRepository @Inject constructor(
                 runCatching { cacheDao.getCached(videoId, normalizedKey) }.getOrNull()
             }
             if (cached != null) {
-                val decoded = runCatching {
-                    CacheJson.decodeFromString<List<OnlineSubtitleResult>>(cached.resultsJson)
-                }.getOrNull()
+                val decoded = decodeCachePayload(cached.resultsJson)
                 if (decoded != null) {
                     logger.d(TAG, "Cache hit for video=$videoId query='$cleanQuery' (${decoded.size} items)")
                     val outcome = if (decoded.isEmpty()) {
@@ -269,7 +275,7 @@ class OnlineSubtitleRepository @Inject constructor(
         results: List<OnlineSubtitleResult>
     ) {
         runCatching {
-            val json = CacheJson.encodeToString(results)
+            val json = CACHE_PREFIX + CacheJson.encodeToString(results)
             cacheDao.upsert(
                 OnlineSubtitleCacheEntity(
                     videoId = videoId,

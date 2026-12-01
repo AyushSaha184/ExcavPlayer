@@ -104,6 +104,7 @@ class PlaybackPersistenceManager @Inject constructor(
 
             // Persist Playback State (for AutoResume / Continue Watching)
             if (settings.autoResume) {
+                val now = System.currentTimeMillis()
                 if (isCompleted) {
                     // If finished or near the beginning, reset position to 0 so next play starts from start,
                     // and mark status as ENDED so watched status is preserved.
@@ -111,11 +112,17 @@ class PlaybackPersistenceManager @Inject constructor(
                         state.copy(
                             currentPositionMs = 0L,
                             videoId = videoId,
-                            playbackStatus = com.excavplayer.domain.model.PlaybackStatus.ENDED
+                            playbackStatus = com.excavplayer.domain.model.PlaybackStatus.ENDED,
+                            lastUpdatedTimestamp = now
                         )
                     )
                 } else {
-                    playbackRepository.savePlaybackState(state.copy(videoId = videoId))
+                    playbackRepository.savePlaybackState(
+                        state.copy(
+                            videoId = videoId,
+                            lastUpdatedTimestamp = now
+                        )
+                    )
                 }
             }
 

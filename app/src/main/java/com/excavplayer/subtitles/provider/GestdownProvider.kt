@@ -34,9 +34,14 @@ class GestdownProvider @Inject constructor() : SubtitleProvider {
             if (showTitle.isBlank()) return@withContext emptyList()
 
             val showKey = showTitle.lowercase()
-            val showId = showIdCache.get(showKey) ?: resolveShowId(showTitle)?.also {
-                showIdCache.put(showKey, it)
-            } ?: return@withContext emptyList()
+            val strippedTitle = showTitle.replace(Regex("""\s+(?:19|20)\d{2}$"""), "").trim()
+            val showId = showIdCache.get(showKey)
+                ?: (resolveShowId(showTitle)
+                    ?: strippedTitle.takeIf { it.isNotBlank() && !it.equals(showTitle, ignoreCase = true) }
+                        ?.let { resolveShowId(it) })?.also {
+                    showIdCache.put(showKey, it)
+                }
+                ?: return@withContext emptyList()
 
             val targetLang = if (languageCode == "all") "en" else languageCode.lowercase()
             val subsJson = httpGet(

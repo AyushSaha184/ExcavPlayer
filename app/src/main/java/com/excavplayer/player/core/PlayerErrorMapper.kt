@@ -63,8 +63,13 @@ object PlayerErrorMapper {
                 )
             }
             else -> {
+                val causeDetail = error.cause?.let { c ->
+                    val cMsg = c.message?.takeIf { it.isNotBlank() }
+                    if (cMsg != null) "${c.javaClass.simpleName}: $cMsg" else c.javaClass.simpleName
+                }
+                val detail = if (causeDetail != null) "$message ($causeDetail)" else message
                 PlaybackError.UnknownError(
-                    message = "Playback error: ${error.errorCodeName} ($message)",
+                    message = "Playback error: ${error.errorCodeName} ($detail)",
                     cause = error
                 )
             }

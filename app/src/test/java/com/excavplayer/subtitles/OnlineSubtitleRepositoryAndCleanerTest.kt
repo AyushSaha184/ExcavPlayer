@@ -178,10 +178,15 @@ class OnlineSubtitleRepositoryAndCleanerTest {
     @Test
     fun `parseYifyHtml parses English entries`() {
         val html = """
-            <a href="/subtitles/inception-2010-english-yify-12345">Inception (2010) English</a>
+            <a href="/subtitles/inception-2010-arabic-yify-90032">
+            <span class="text-muted">subtitle</span> Inception Arabic</a>
+            <a href="/subtitles/inception-2010-english-yify-12345">
+            <span class="text-muted">subtitle</span> Inception (2010) English</a>
+            <a href="/subtitles/inception-2010-english-yify-12345" class="subtitle-download">download</a>
         """.trimIndent()
         val items = parseYifyHtml(html, "en")
         assertEquals(1, items.size)
+        assertEquals("Inception (2010) English", items[0].title)
         assertEquals("https://yts-subs.com/subtitles/inception-2010-english-yify-12345", items[0].downloadUrl)
     }
 

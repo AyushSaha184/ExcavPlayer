@@ -2940,7 +2940,14 @@ fun FloatingSkipChapterPill(
     val posState by playbackPositionFlow.collectAsStateWithLifecycle()
     val curPos = posState.currentPositionMs
     val activeChapter = remember(chapters, curPos) {
-        chapters.find { curPos >= it.startTimeMs && curPos < it.endTimeMs }
+        chapters.find { chapter ->
+            val effectiveStart = if (chapter.type == ChapterType.OUTRO && (chapter.endTimeMs - chapter.startTimeMs) > 2_000L) {
+                chapter.startTimeMs + 2_000L
+            } else {
+                chapter.startTimeMs
+            }
+            curPos >= effectiveStart && curPos < chapter.endTimeMs
+        }
     }
     val isSkippableChapter = activeChapter?.let { it.type == ChapterType.INTRO || it.type == ChapterType.OUTRO || it.type == ChapterType.RECAP } == true
     val activeChapterId = if (isSkippableChapter) activeChapter?.id else null
@@ -3038,7 +3045,14 @@ fun FloatingNextEpisodePill(
     // to actually sit at the end of this video's media before trusting it.
     val isAtEnd = playbackStatus == PlaybackStatus.ENDED && duration > 20_000 && remainingMs <= 2_000L
     val activeChapter = remember(chapters, curPos) {
-        chapters.find { curPos >= it.startTimeMs && curPos < it.endTimeMs }
+        chapters.find { chapter ->
+            val effectiveStart = if (chapter.type == ChapterType.OUTRO && (chapter.endTimeMs - chapter.startTimeMs) > 2_000L) {
+                chapter.startTimeMs + 2_000L
+            } else {
+                chapter.startTimeMs
+            }
+            curPos >= effectiveStart && curPos < chapter.endTimeMs
+        }
     }
     val isSkippableActive = activeChapter?.type in listOf(
         ChapterType.INTRO,

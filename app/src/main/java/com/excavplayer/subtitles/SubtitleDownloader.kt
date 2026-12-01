@@ -112,6 +112,16 @@ class SubtitleDownloader @Inject constructor(
     }
 
     private fun extractYifyZipUrl(html: String): String? {
+        val dataLink = Regex("""data-link=["']([A-Za-z0-9+/=_-]+)["']""", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.get(1)
+        if (!dataLink.isNullOrBlank()) {
+            val decoded = runCatching {
+                String(android.util.Base64.decode(dataLink, android.util.Base64.DEFAULT), Charsets.UTF_8).trim()
+            }.getOrNull()
+            if (!decoded.isNullOrBlank() && decoded.startsWith("http", ignoreCase = true)) {
+                return decoded
+            }
+        }
         val href = Regex("""href=["']([^"']+\.zip)["']""", RegexOption.IGNORE_CASE)
             .find(html)?.groupValues?.get(1) ?: return null
         return when {

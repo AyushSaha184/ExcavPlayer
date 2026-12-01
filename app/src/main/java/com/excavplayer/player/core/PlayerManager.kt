@@ -183,7 +183,9 @@ class PlayerManager @Inject constructor(
                 return DefaultAudioSink.Builder(context)
                     .setAudioOffloadSupportProvider(DefaultAudioOffloadSupportProvider(context))
                     .setEnableFloatOutput(enableFloatOutput)
-                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    // Use Sonic software time-stretching instead of AudioTrack.setPlaybackParams so
+                    // high speeds (3x-5x) never trigger device AudioTrack IllegalArgumentException.
+                    .setEnableAudioTrackPlaybackParams(false)
                     .build()
             }
         }
@@ -472,7 +474,8 @@ class PlayerManager @Inject constructor(
                     playback = it.playback.copy(
                         videoId = video.id,
                         playbackSpeed = settings.defaultPlaybackSpeed,
-                        repeatMode = settings.defaultRepeatMode
+                        repeatMode = settings.defaultRepeatMode,
+                        lastUpdatedTimestamp = System.currentTimeMillis()
                     )
                 )
             }
@@ -570,7 +573,8 @@ class PlayerManager @Inject constructor(
         return _state.value.playback.copy(
             currentPositionMs = PlaybackFallbackSelection.pick(pos, ticked.currentPositionMs),
             durationMs = PlaybackFallbackSelection.pick(dur, ticked.durationMs),
-            bufferedPositionMs = PlaybackFallbackSelection.pick(buf, ticked.bufferedPositionMs)
+            bufferedPositionMs = PlaybackFallbackSelection.pick(buf, ticked.bufferedPositionMs),
+            lastUpdatedTimestamp = System.currentTimeMillis()
         )
     }
 
@@ -722,9 +726,13 @@ class PlayerManager @Inject constructor(
     }
 
     override fun setPlaybackSpeed(speed: Float) {
-        val clampedSpeed = speed.coerceIn(0.25f, 3.0f)
+        val clampedSpeed = speed.coerceIn(0.25f, 5.0f)
         logger.d(TAG, "setPlaybackSpeed: $clampedSpeed")
-        exoPlayer.setPlaybackSpeed(clampedSpeed)
+        runCatching {
+            exoPlayer.setPlaybackSpeed(clampedSpeed)
+        }.onFailure { err ->
+            logger.w(TAG, "setPlaybackSpeed failed for $clampedSpeed: ${err.message}")
+        }
         _state.update {
             it.copy(playback = it.playback.copy(playbackSpeed = clampedSpeed))
         }

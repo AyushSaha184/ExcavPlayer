@@ -2292,9 +2292,7 @@ fun VideoPropertiesDialog(video: Video, onDismiss: () -> Unit) {
         else -> "Standard"
     }
     val aspectText = VideoMediaInfoInspector.formatAspectRatio(effectiveWidth, effectiveHeight)
-    val containerLabel = detailed?.containerFormat?.let { "${video.fileFormat} ($it)" }
-        ?: video.mimeType.takeIf { it.isNotBlank() && it != "video/*" }?.let { "${video.fileFormat} ($it)" }
-        ?: video.fileFormat
+    val formatLabel = video.fileFormat
     val watchStatus = when {
         video.isCompleted -> "Completed"
         video.resumePositionMs != null && video.resumePositionMs > 0L -> "In progress (${formatDuration(video.resumePositionMs)} / ${video.formattedDuration})"
@@ -2322,7 +2320,7 @@ fun VideoPropertiesDialog(video: Video, onDismiss: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 PropertyItem(label = "Title", value = video.displayName)
-                PropertyItem(label = "Format", value = containerLabel)
+                PropertyItem(label = "Format", value = formatLabel)
                 PropertyItem(label = "Resolution", value = resolutionText)
                 aspectText?.let { PropertyItem(label = "Aspect Ratio", value = it) }
                 PropertyItem(label = "Duration", value = video.formattedDuration)
@@ -2352,9 +2350,6 @@ fun VideoPropertiesDialog(video: Video, onDismiss: () -> Unit) {
                     }
                 }
                 watchStatus?.let { PropertyItem(label = "Playback Progress", value = it) }
-                VideoMediaInfoInspector.formatDateTime(video.dateModifiedSeconds)?.let {
-                    PropertyItem(label = "Date Modified", value = it)
-                }
                 VideoMediaInfoInspector.formatDateTime(video.dateAddedSeconds)?.let {
                     PropertyItem(label = "Date Added", value = it)
                 }
