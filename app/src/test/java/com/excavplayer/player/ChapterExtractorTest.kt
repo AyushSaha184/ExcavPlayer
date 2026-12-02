@@ -45,20 +45,23 @@ class ChapterExtractorTest {
         assertEquals(ChapterType.INTRO, MediaChapter.determineChapterType("Opening Theme (OP)"))
         assertEquals(ChapterType.INTRO, MediaChapter.determineChapterType("Anime Intro"))
         assertEquals(ChapterType.INTRO, MediaChapter.determineChapterType("Prologue"))
-        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("Ending Song (ED)"))
-        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("Credits / Outro"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("Ending Song (ED)"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("Credits / Outro"))
         assertEquals(ChapterType.RECAP, MediaChapter.determineChapterType("Episode Recap"))
         assertEquals(ChapterType.PREVIEW, MediaChapter.determineChapterType("Next Episode Preview"))
         assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("Chapter 1: The Encounter"))
-        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("Credits"))
-        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("End Credit"))
-        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("Rolling Credits"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("Credits"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("End Credit"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("Rolling Credits"))
         assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("Post-Credits Scene"))
         assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("Mid-Credits Scene"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("End Theme Song"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("The Last Time"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("Opening the Gate"))
     }
 
     @Test
-    fun testMultipleCreditsAndPostCreditsInSingleVideo() {
+    fun testMultipleCreditsAndPostCreditsAreFilteredOutOfSkipSegments() {
         val raw = listOf(
             RawChapter(id = "c1", title = "Part 1", startTimeMs = 0L, endTimeMs = 1_200_000L),
             RawChapter(id = "c2", title = "Credits 1", startTimeMs = 1_200_000L, endTimeMs = 1_290_000L),
@@ -71,16 +74,11 @@ class ChapterExtractorTest {
         val normalized = extractor.sanitizeAndNormalize(raw, videoDurationMs = 2_880_000L)
         val skippable = extractor.filterSkipSegments(normalized)
 
-        assertEquals(3, skippable.size)
-        assertEquals(listOf("Credits 1", "Main Credits", "End Credits"), skippable.map { it.title })
-        assertTrue(skippable.all { it.type == ChapterType.OUTRO })
-        assertEquals(1_290_000L, skippable[0].endTimeMs)
-        assertEquals(2_520_000L, skippable[1].endTimeMs)
-        assertEquals(2_880_000L, skippable[2].endTimeMs)
+        assertTrue(skippable.isEmpty())
     }
 
     @Test
-    fun testGenericCreditsDetectedBeforePostCreditsScene() {
+    fun testGenericChaptersAreNeverGuessedAsIntroRecapOrOutro() {
         val raw = listOf(
             RawChapter(id = "c1", title = "Chapter 1", startTimeMs = 0L, endTimeMs = 90_000L),
             RawChapter(id = "c2", title = "Chapter 2", startTimeMs = 90_000L, endTimeMs = 2_400_000L),
@@ -89,9 +87,8 @@ class ChapterExtractorTest {
         )
 
         val normalized = extractor.sanitizeAndNormalize(raw, videoDurationMs = 2_820_000L)
-        assertEquals(ChapterType.INTRO, normalized[0].type)
-        assertEquals(ChapterType.OUTRO, normalized[2].type)
-        assertEquals(ChapterType.REGULAR, normalized[3].type)
+        assertTrue(normalized.all { it.type == ChapterType.REGULAR })
+        assertTrue(extractor.filterSkipSegments(normalized).isEmpty())
     }
 
     @Test
@@ -275,7 +272,7 @@ class ChapterExtractorTest {
         assertEquals("Ending (ED)", chapters[3].title)
         assertEquals(1320_000L, chapters[3].startTimeMs)
         assertEquals(1500_000L, chapters[3].endTimeMs)
-        assertEquals(ChapterType.OUTRO, chapters[3].type)
+        assertEquals(ChapterType.REGULAR, chapters[3].type)
     }
 
     @Test
@@ -410,7 +407,7 @@ class ChapterExtractorTest {
         assertEquals("Credits", normalized[1].title)
         assertEquals(90_000L, normalized[1].startTimeMs)
         assertEquals(120_000L, normalized[1].endTimeMs)
-        assertEquals(ChapterType.OUTRO, normalized[1].type)
+        assertEquals(ChapterType.REGULAR, normalized[1].type)
     }
 
     @Test
@@ -462,7 +459,7 @@ class ChapterExtractorTest {
         assertEquals("Ending", normalized[1].title)
         assertEquals(45_000L, normalized[1].startTimeMs)
         assertEquals(90_000L, normalized[1].endTimeMs)
-        assertEquals(ChapterType.OUTRO, normalized[1].type)
+        assertEquals(ChapterType.REGULAR, normalized[1].type)
     }
 
     @Test
@@ -526,9 +523,9 @@ class ChapterExtractorTest {
         assertEquals(ChapterType.INTRO, MediaChapter.determineChapterType("Main Titles"))
         assertEquals(ChapterType.RECAP, MediaChapter.determineChapterType("Previously On"))
         assertEquals(ChapterType.RECAP, MediaChapter.determineChapterType("Story So Far"))
-        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("ED1"))
-        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("End Credits"))
-        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("Closing Theme"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("ED1"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("End Credits"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("Closing Theme"))
 
         val raw = listOf(
             RawChapter("c1", "Previously On", 0L),
@@ -541,7 +538,7 @@ class ChapterExtractorTest {
         val normalized = extractor.sanitizeAndNormalize(raw, videoDurationMs = 1_440_000L)
         val filtered = extractor.filterSkipSegments(normalized)
 
-        assertEquals(3, filtered.size)
+        assertEquals(2, filtered.size)
         assertEquals(ChapterType.RECAP, filtered[0].type)
         assertEquals(0L, filtered[0].startTimeMs)
         assertEquals(40_000L, filtered[0].endTimeMs)
@@ -549,32 +546,21 @@ class ChapterExtractorTest {
         assertEquals(ChapterType.INTRO, filtered[1].type)
         assertEquals(40_000L, filtered[1].startTimeMs)
         assertEquals(130_000L, filtered[1].endTimeMs)
-
-        assertEquals(ChapterType.OUTRO, filtered[2].type)
-        assertEquals(1_320_000L, filtered[2].startTimeMs)
-        assertEquals(1_410_000L, filtered[2].endTimeMs)
     }
 
     @Test
-    fun testSmartInferenceDetectsGenericIntroRecapOutro() {
+    fun testGenericChaptersDoNotInferIntroRecapOrOutro() {
         val raw = listOf(
-            RawChapter("g1", "Chapter 1", 0L),           // 35s -> Recap
-            RawChapter("g2", "Chapter 2", 35_000L),      // 90s -> Intro
-            RawChapter("g3", "Chapter 3", 125_000L),     // 19m 55s -> Episode body
-            RawChapter("g4", "Chapter 4", 1_320_000L)    // 90s -> Outro
+            RawChapter("g1", "Chapter 1", 0L),
+            RawChapter("g2", "Chapter 2", 35_000L),
+            RawChapter("g3", "Chapter 3", 125_000L),
+            RawChapter("g4", "Chapter 4", 1_320_000L)
         )
         val normalized = extractor.sanitizeAndNormalize(raw, videoDurationMs = 1_410_000L)
         val filtered = extractor.filterSkipSegments(normalized)
 
-        assertEquals(3, filtered.size)
-        assertEquals(ChapterType.RECAP, filtered[0].type)
-        assertEquals("Recap", filtered[0].title)
-        assertEquals(ChapterType.INTRO, filtered[1].type)
-        assertEquals("Intro", filtered[1].title)
-        assertEquals(35_000L, filtered[1].startTimeMs)
-        assertEquals(125_000L, filtered[1].endTimeMs)
-        assertEquals(ChapterType.OUTRO, filtered[2].type)
-        assertEquals("Outro", filtered[2].title)
+        assertTrue(normalized.all { it.type == ChapterType.REGULAR })
+        assertTrue(filtered.isEmpty())
     }
 
     @Test
@@ -630,83 +616,53 @@ class ChapterExtractorTest {
     }
 
     @Test
-    fun testOutroDetectionHandlesUnderscoresForeignTitlesAndPreviewTrails() {
-        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("end_credits"))
-        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("movie_credits"))
-        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("End"))
-        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("The End"))
-        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("ED1a"))
-        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("Créditos finales"))
+    fun testOutroTitlesRemainRegularAndDoNotTriggerFalseIntroOrRecap() {
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("end_credits"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("movie_credits"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("End"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("The End"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("ED1a"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("Créditos finales"))
         assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("After-Credits Scene"))
         assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("The End of Summer"))
 
         val raw = listOf(
             RawChapter("c1", "00:00:00", 0L),
             RawChapter("c2", "00:01:30", 90_000L),
-            RawChapter("c3", "00:21:00", 1_260_000L), // 45s generic credits before preview
+            RawChapter("c3", "00:21:00", 1_260_000L),
             RawChapter("c4", "Next Episode Preview", 1_305_000L),
-            RawChapter("c5", "00:22:10", 1_330_000L) // 10s studio card
+            RawChapter("c5", "00:22:10", 1_330_000L)
         )
         val normalized = extractor.sanitizeAndNormalize(raw, videoDurationMs = 1_340_000L)
-        assertEquals(ChapterType.OUTRO, normalized[2].type)
+        assertEquals(ChapterType.REGULAR, normalized[2].type)
         assertEquals(ChapterType.PREVIEW, normalized[3].type)
         assertEquals(ChapterType.REGULAR, normalized[4].type)
+        assertTrue(extractor.filterSkipSegments(normalized).isEmpty())
     }
 
     @Test
-    fun testOutroDetectionAvoidsEarlyFalsePositivesAndDetectsEndCreditsEdgeCases() {
-        // Avoid false positives on story words containing ending/closing/credit/ed
+    fun testStoryWordsAndOutroTitlesAreNotClassifiedAsIntroOrRecap() {
         assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("Defending the Gate"))
         assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("Closing In"))
         assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("Credit Card"))
         assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("Special Ed"))
         assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("Co-ed Dorm"))
         assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("False Ending"))
+        assertEquals(ChapterType.PREVIEW, MediaChapter.determineChapterType("Credits & Next Episode Preview"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("Final Credits"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("End Roll"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("Encerramento"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("04. ed"))
 
-        // Detect expanded real-world outro/credits titles including combined Credits & Preview
-        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("Credits & Next Episode Preview"))
-        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("Final Credits"))
-        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("End Roll"))
-        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("Encerramento"))
-        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("04. ed"))
-
-        // 24-min show with 4.5m final act before 90s credits must pick the 90s credits, not the 4.5m act
         val episodeWithLongClimax = listOf(
             RawChapter("e1", "Chapter 1", 0L),
             RawChapter("e2", "Chapter 2", 90_000L),
-            RawChapter("e3", "Chapter 3", 1_080_000L), // 4.5m climax
-            RawChapter("e4", "Chapter 4", 1_350_000L)  // 90s real credits
+            RawChapter("e3", "Chapter 3", 1_080_000L),
+            RawChapter("e4", "Chapter 4", 1_350_000L)
         )
         val normalizedEpisode = extractor.sanitizeAndNormalize(episodeWithLongClimax, videoDurationMs = 1_440_000L)
-        assertEquals(ChapterType.REGULAR, normalizedEpisode[2].type)
-        assertEquals(ChapterType.OUTRO, normalizedEpisode[3].type)
-
-        // 30-min video with 2.5m credits starting 3m before end + 30s end card
-        val threeMinBeforeEnd = listOf(
-            RawChapter("m1", "01", 0L),
-            RawChapter("m2", "02", 90_000L),
-            RawChapter("m3", "03", 1_620_000L), // 2.5m credits (3m before end)
-            RawChapter("m4", "04", 1_770_000L)  // 30s end card
-        )
-        val normalizedThreeMin = extractor.sanitizeAndNormalize(threeMinBeforeEnd, videoDurationMs = 1_800_000L)
-        assertEquals(ChapterType.OUTRO, normalizedThreeMin[2].type)
-        assertEquals(ChapterType.REGULAR, normalizedThreeMin[3].type)
-
-        // 2-chapter video with 2.5m credits at the end
-        val twoChapterVideo = listOf(
-            RawChapter("t1", "Chapter 1", 0L),
-            RawChapter("t2", "Chapter 2", 1_200_000L)
-        )
-        val normalizedTwo = extractor.sanitizeAndNormalize(twoChapterVideo, videoDurationMs = 1_350_000L)
-        assertEquals(ChapterType.REGULAR, normalizedTwo[0].type)
-        assertEquals(ChapterType.OUTRO, normalizedTwo[1].type)
-
-        // Uniform 5-minute auto-generated chapters must not mark final 5-minute segment as Outro
-        val uniformAuto = (0 until 6).map { i ->
-            RawChapter("u$i", "Chapter ${i + 1}", i * 300_000L)
-        }
-        val normalizedUniform = extractor.sanitizeAndNormalize(uniformAuto, videoDurationMs = 1_800_000L)
-        assertTrue(normalizedUniform.none { it.type == ChapterType.OUTRO })
+        assertTrue(normalizedEpisode.all { it.type == ChapterType.REGULAR })
+        assertTrue(extractor.filterSkipSegments(normalizedEpisode).isEmpty())
     }
 
     @Test
@@ -744,12 +700,12 @@ class ChapterExtractorTest {
         assertEquals(1, raw.size)
         assertEquals("Credits", raw[0].title)
         val normalized = extractor.sanitizeAndNormalize(raw, parsedDur)
-        assertEquals(ChapterType.OUTRO, normalized[0].type)
+        assertEquals(ChapterType.REGULAR, normalized[0].type)
         assertEquals(1_350_000L, normalized[0].endTimeMs)
     }
 
     @Test
-    fun testExtractMp4MvhdDurationAndOutroWithoutExplicitEnd() {
+    fun testExtractMp4MvhdDurationWithoutExplicitEnd() {
         val mvhdPayload = ByteBuffer.allocate(16)
             .putInt(0) // creation
             .putInt(0) // modification
@@ -780,7 +736,7 @@ class ChapterExtractorTest {
         assertEquals(1_420_000L, parsedDur)
         assertEquals(2, raw.size)
         val normalized = extractor.sanitizeAndNormalize(raw, parsedDur)
-        assertEquals(ChapterType.OUTRO, normalized[1].type)
+        assertEquals(ChapterType.REGULAR, normalized[1].type)
         assertEquals(1_330_000L, normalized[1].startTimeMs)
         assertEquals(1_420_000L, normalized[1].endTimeMs)
     }

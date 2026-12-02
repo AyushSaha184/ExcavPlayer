@@ -755,7 +755,7 @@ private fun SettingsSkeletonContent(
                             HorizontalDivider(
                                 color = ExcavPalette.Line.copy(alpha = 0.5f),
                                 thickness = 0.5.dp,
-                                modifier = Modifier.padding(start = 48.dp)
+                                modifier = Modifier.padding(start = 54.dp)
                             )
                         }
                         SettingsSkeletonRow(brush = brush, row = row)
@@ -777,17 +777,17 @@ private fun SettingsSkeletonRow(
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                SkeletonBone(
-                    brush = brush,
-                    modifier = Modifier.size(20.dp),
-                    shape = RoundedCornerShape(6.dp)
-                )
-                Spacer(Modifier.width(14.dp))
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.Top
+        ) {
+            SkeletonBone(
+                brush = brush,
+                modifier = Modifier.size(25.92.dp),
+                shape = RoundedCornerShape(7.dp)
+            )
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
                 SkeletonBone(
                     brush = brush,
                     modifier = Modifier
@@ -795,17 +795,16 @@ private fun SettingsSkeletonRow(
                         .height(15.dp),
                     shape = RoundedCornerShape(6.dp)
                 )
-            }
-            if (row.hasSubtitle) {
-                Spacer(Modifier.height(4.dp))
-                SkeletonBone(
-                    brush = brush,
-                    modifier = Modifier
-                        .padding(start = 34.dp)
-                        .fillMaxWidth(row.subtitleFraction)
-                        .height(12.dp),
-                    shape = RoundedCornerShape(5.dp)
-                )
+                if (row.hasSubtitle) {
+                    Spacer(Modifier.height(4.dp))
+                    SkeletonBone(
+                        brush = brush,
+                        modifier = Modifier
+                            .fillMaxWidth(row.subtitleFraction)
+                            .height(12.dp),
+                        shape = RoundedCornerShape(5.dp)
+                    )
+                }
             }
         }
         Spacer(Modifier.width(8.dp))

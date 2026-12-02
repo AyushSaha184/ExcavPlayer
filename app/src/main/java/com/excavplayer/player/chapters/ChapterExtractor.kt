@@ -265,140 +265,16 @@ class ChapterExtractor @Inject constructor(
                 )
             )
         }
-        return inferGenericSegmentTypes(normalized, validDuration)
+        return normalized
     }
 
     /**
-     * Filters normalized chapters strictly to Intro, Recap, and Outro segments.
+     * Filters normalized chapters strictly to confirmed Intro and Recap segments.
      */
     fun filterSkipSegments(chapters: List<MediaChapter>): List<MediaChapter> {
         return chapters.filter {
-            it.type == ChapterType.INTRO ||
-                it.type == ChapterType.RECAP ||
-                it.type == ChapterType.OUTRO
+            it.type == ChapterType.INTRO || it.type == ChapterType.RECAP
         }
-    }
-
-    private fun inferGenericSegmentTypes(
-        chapters: List<MediaChapter>,
-        videoDurationMs: Long?
-    ): List<MediaChapter> {
-        if (chapters.size < 2 || videoDurationMs == null || videoDurationMs < 180_000L) {
-            return chapters
-        }
-
-        val updated = chapters.toMutableList()
-        val hasExplicitIntro = updated.any { it.type == ChapterType.INTRO }
-        val hasExplicitOutro = updated.any { it.type == ChapterType.OUTRO }
-        val hasExplicitRecap = updated.any { it.type == ChapterType.RECAP }
-
-        var introIndex = updated.indexOfFirst { it.type == ChapterType.INTRO }
-        if (!hasExplicitIntro && videoDurationMs >= 360_000L) {
-            val earlyWindowMs = minOf((videoDurationMs * 0.25).toLong(), 360_000L)
-            for (i in 0 until updated.lastIndex) {
-                val ch = updated[i]
-                val segDur = ch.endTimeMs - ch.startTimeMs
-                if (ch.type == ChapterType.REGULAR &&
-                    MediaChapter.isGenericTitle(ch.title) &&
-                    ch.startTimeMs <= earlyWindowMs &&
-                    segDur in 40_000L..150_000L
-                ) {
-                    val hasLongBodyAfter = (i + 1 until updated.size).any { j ->
-                        (updated[j].endTimeMs - updated[j].startTimeMs) >= 180_000L
-                    }
-                    if (hasLongBodyAfter) {
-                        updated[i] = ch.copy(title = "Intro", type = ChapterType.INTRO)
-                        introIndex = i
-                        break
-                    }
-                }
-            }
-        }
-
-        if (!hasExplicitRecap && introIndex > 0) {
-            val first = updated[introIndex - 1]
-            val segDur = first.endTimeMs - first.startTimeMs
-            if (first.type == ChapterType.REGULAR &&
-                MediaChapter.isGenericTitle(first.title) &&
-                first.startTimeMs <= 15_000L &&
-                segDur in 15_000L..75_000L
-            ) {
-                updated[introIndex - 1] = first.copy(title = "Recap", type = ChapterType.RECAP)
-            }
-        }
-
-        if (!hasExplicitOutro && !looksLikeUniformAutoChapters(updated)) {
-            val isLongVideo = videoDurationMs >= 2_400_000L
-            val minOutroStartMs = if (isLongVideo) {
-                maxOf((videoDurationMs * 0.80).toLong(), videoDurationMs - 900_000L)
-            } else {
-                maxOf((videoDurationMs * 0.78).toLong(), videoDurationMs - 360_000L)
-            }
-            val maxOutroDurMs = when {
-                videoDurationMs >= 5_400_000L -> 900_000L
-                isLongVideo -> 720_000L
-                else -> 240_000L
-            }
-            val minBodyDurMs = if (videoDurationMs < 600_000L) {
-                maxOf(120_000L, (videoDurationMs * 0.45).toLong())
-            } else {
-                180_000L
-            }
-
-            fun isOutroCandidate(idx: Int): Boolean {
-                if (idx !in 1 until updated.size) return false
-                val ch = updated[idx]
-                val segDur = ch.endTimeMs - ch.startTimeMs
-                if (ch.type != ChapterType.REGULAR || !MediaChapter.isGenericTitle(ch.title)) return false
-                if (ch.startTimeMs < minOutroStartMs) return false
-                if (segDur !in 15_000L..maxOutroDurMs) return false
-                val hasLongBodyBefore = (0 until idx).any { j ->
-                    (updated[j].endTimeMs - updated[j].startTimeMs) >= minBodyDurMs
-                }
-                if (!hasLongBodyBefore) return false
-                if ((videoDurationMs - ch.endTimeMs) > 240_000L) return false
-                return (idx + 1 until updated.size).all { k ->
-                    val tail = updated[k]
-                    tail.type == ChapterType.PREVIEW || (tail.endTimeMs - tail.startTimeMs) <= 75_000L
-                }
-            }
-
-            val minCandidateIdx = maxOf(1, updated.lastIndex - 3)
-            for (idx in updated.lastIndex downTo minCandidateIdx) {
-                if (!isOutroCandidate(idx)) continue
-                val ch = updated[idx]
-                val segDur = ch.endTimeMs - ch.startTimeMs
-                val canYieldToEarlier = segDur <= 65_000L && (idx == updated.lastIndex || segDur < 25_000L)
-                val supersededByEarlier = canYieldToEarlier && (idx - 1 downTo minCandidateIdx).any { earlierIdx ->
-                    val betweenAreNonStory = (earlierIdx + 1 until idx).all { mid ->
-                        val m = updated[mid]
-                        m.type == ChapterType.PREVIEW || (m.endTimeMs - m.startTimeMs) < 25_000L
-                    }
-                    betweenAreNonStory &&
-                        isOutroCandidate(earlierIdx) &&
-                        (updated[earlierIdx].endTimeMs - updated[earlierIdx].startTimeMs) >= maxOf(45_000L, segDur * 2)
-                }
-                if (supersededByEarlier) continue
-                updated[idx] = ch.copy(title = "Outro", type = ChapterType.OUTRO)
-                break
-            }
-        }
-
-        return updated
-    }
-
-    private fun looksLikeUniformAutoChapters(chapters: List<MediaChapter>): Boolean {
-        if (chapters.size < 5) return false
-        if (!chapters.all { it.type == ChapterType.REGULAR && MediaChapter.isGenericTitle(it.title) }) {
-            return false
-        }
-        val durations = chapters.map { it.endTimeMs - it.startTimeMs }
-        val bodySorted = durations.dropLast(1).sorted()
-        val median = bodySorted[bodySorted.size / 2]
-        if (median < 120_000L) return false
-        val bodyUniform = bodySorted.all { kotlin.math.abs(it - median) <= median * 0.15 }
-        val tailMatchesInterval = kotlin.math.abs(durations.last() - median) <= median * 0.25
-        return bodyUniform && tailMatchesInterval
     }
 
     private fun sanitizeTitle(rawTitle: String, index: Int): String {

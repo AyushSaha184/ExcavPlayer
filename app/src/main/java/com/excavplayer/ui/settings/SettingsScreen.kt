@@ -46,7 +46,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -577,7 +576,7 @@ private fun SettingsDivider() {
     HorizontalDivider(
         color = ExcavPalette.Line.copy(alpha = 0.5f),
         thickness = 0.5.dp,
-        modifier = Modifier.padding(start = 48.dp)
+        modifier = Modifier.padding(start = 54.dp)
     )
 }
 
@@ -590,11 +589,8 @@ private fun SettingsRow(
     rowModifier: Modifier,
     trailing: @Composable () -> Unit
 ) {
-    val density = LocalDensity.current
-    val titleLineHeightDp = with(density) { 20.sp.toDp() }
-    val iconSlotWidth = 20.dp
+    val iconSize = 25.92.dp
     val iconTitleGap = 14.dp
-    val contentIndent = iconSlotWidth + iconTitleGap
 
     Row(
         modifier = rowModifier
@@ -602,25 +598,18 @@ private fun SettingsRow(
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(iconSlotWidth)
-                        .height(titleLineHeightDp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = if (enabled) Color.White else ExcavPalette.TextMuted.copy(alpha = 0.4f),
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-                Spacer(Modifier.width(iconTitleGap))
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.Top
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (enabled) Color.White else ExcavPalette.TextMuted.copy(alpha = 0.4f),
+                modifier = Modifier.size(iconSize)
+            )
+            Spacer(Modifier.width(iconTitleGap))
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
                     color = if (enabled) ExcavPalette.Text else ExcavPalette.TextMuted,
@@ -630,15 +619,14 @@ private fun SettingsRow(
                         lineHeight = 20.sp
                     )
                 )
-            }
-            if (subtitle != null) {
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    color = ExcavPalette.TextMuted,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
-                    modifier = Modifier.padding(start = contentIndent)
-                )
+                if (subtitle != null) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = subtitle,
+                        color = ExcavPalette.TextMuted,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp)
+                    )
+                }
             }
         }
         Spacer(Modifier.width(8.dp))

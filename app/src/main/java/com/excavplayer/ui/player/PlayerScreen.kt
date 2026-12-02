@@ -968,15 +968,10 @@ fun PlayerScreen(
             else -> 24.dp
         }
 
-        var dismissedOutroIds by remember(state.currentVideo?.id) { mutableStateOf<Set<String>>(emptySet()) }
-
         FloatingSkipChapterPill(
             chapters = state.chapters,
             playbackPositionFlow = vm.player.playbackPosition,
             currentVideoId = state.currentVideo?.id,
-            dismissedOutroIds = dismissedOutroIds,
-            onOutroDismissed = { outroId -> dismissedOutroIds = dismissedOutroIds + outroId },
-            onOutroReset = { outroId -> dismissedOutroIds = dismissedOutroIds - outroId },
             isCompact = isCompact || isVeryCompact,
             onSeekTo = { vm.player.seekTo(it) },
             modifier = Modifier
@@ -985,13 +980,12 @@ fun PlayerScreen(
                 .padding(bottom = pillBottomPad, end = pillEndPad)
         )
 
-        // Floating Next Episode Pill (isolated state read)
+        // Floating Next Video Pill (isolated state read)
         FloatingNextEpisodePill(
             chapters = state.chapters,
             playbackStatus = state.playback.playbackStatus,
             playbackPositionFlow = vm.player.playbackPosition,
             queue = queue,
-            dismissedOutroIds = dismissedOutroIds,
             isVeryCompact = isVeryCompact,
             isCompact = isCompact,
             onPlayNext = { index -> vm.playQueueItem(index) },
@@ -2973,9 +2967,6 @@ fun FloatingSkipChapterPill(
     chapters: List<MediaChapter>,
     playbackPositionFlow: StateFlow<PlaybackPosition>,
     currentVideoId: String? = null,
-    dismissedOutroIds: Set<String> = emptySet(),
-    onOutroDismissed: (String) -> Unit = {},
-    onOutroReset: (String) -> Unit = {},
     isCompact: Boolean = false,
     onSeekTo: (Long) -> Unit,
     modifier: Modifier = Modifier
@@ -2985,44 +2976,20 @@ fun FloatingSkipChapterPill(
     val curPos = posState.currentPositionMs
     val activeChapter = remember(chapters, curPos, isCurrentVideo) {
         if (!isCurrentVideo) null else chapters.find { chapter ->
-            val effectiveStart = if (chapter.type == ChapterType.OUTRO && (chapter.endTimeMs - chapter.startTimeMs) > 2_000L) {
-                chapter.startTimeMs + 2_000L
-            } else {
-                chapter.startTimeMs
-            }
-            curPos >= effectiveStart && curPos < chapter.endTimeMs
+            curPos >= chapter.startTimeMs && curPos < chapter.endTimeMs
         }
     }
-    val latestOnOutroDismissed by rememberUpdatedState(onOutroDismissed)
-    val latestOnOutroReset by rememberUpdatedState(onOutroReset)
     val isSkippableChapter = activeChapter?.let {
-        it.type == ChapterType.INTRO || it.type == ChapterType.OUTRO || it.type == ChapterType.RECAP
-    } == true && !(activeChapter?.type == ChapterType.OUTRO && activeChapter.id in dismissedOutroIds)
+        it.type == ChapterType.INTRO || it.type == ChapterType.RECAP
+    } == true
     val activeChapterId = if (isSkippableChapter) activeChapter?.id else null
     var autoHidden by remember(activeChapterId, currentVideoId) { mutableStateOf(false) }
 
-    LaunchedEffect(chapters, curPos, isCurrentVideo, dismissedOutroIds) {
-        if (isCurrentVideo && dismissedOutroIds.isNotEmpty()) {
-            chapters.forEach { chapter ->
-                if (chapter.type == ChapterType.OUTRO &&
-                    chapter.id in dismissedOutroIds &&
-                    curPos < chapter.startTimeMs - 1_500L
-                ) {
-                    latestOnOutroReset(chapter.id)
-                }
-            }
-        }
-    }
-
     LaunchedEffect(activeChapterId, currentVideoId) {
-        val currentActive = activeChapter
-        if (activeChapterId != null && currentActive != null) {
+        if (activeChapterId != null) {
             autoHidden = false
             kotlinx.coroutines.delay(6_000L)
             autoHidden = true
-            if (currentActive.type == ChapterType.OUTRO) {
-                latestOnOutroDismissed(activeChapterId)
-            }
         } else {
             autoHidden = false
         }
@@ -3049,7 +3016,6 @@ fun FloatingSkipChapterPill(
         activeChapter?.let { chapter ->
             val skipLabel = when (chapter.type) {
                 ChapterType.INTRO -> "Skip Intro"
-                ChapterType.OUTRO -> "Skip Outro"
                 ChapterType.RECAP -> "Skip Recap"
                 else -> "Skip Segment"
             }
@@ -3058,9 +3024,6 @@ fun FloatingSkipChapterPill(
                 modifier = Modifier
                     .playerGlass(RoundedCornerShape(32.dp))
                     .clickable {
-                        if (chapter.type == ChapterType.OUTRO) {
-                            latestOnOutroDismissed(chapter.id)
-                        }
                         onSeekTo(chapter.endTimeMs)
                     }
                     .padding(
@@ -3089,7 +3052,6 @@ fun FloatingNextEpisodePill(
     playbackStatus: PlaybackStatus,
     playbackPositionFlow: StateFlow<PlaybackPosition>,
     queue: com.excavplayer.player.queue.QueueState,
-    dismissedOutroIds: Set<String> = emptySet(),
     isVeryCompact: Boolean = false,
     isCompact: Boolean = false,
     onPlayNext: (Int) -> Unit,
@@ -3115,41 +3077,33 @@ fun FloatingNextEpisodePill(
     val isAtEnd = playbackStatus == PlaybackStatus.ENDED && duration > 20_000 && remainingMs <= 2_000L
     val activeChapter = remember(chapters, curPos) {
         chapters.find { chapter ->
-            val effectiveStart = if (chapter.type == ChapterType.OUTRO && (chapter.endTimeMs - chapter.startTimeMs) > 2_000L) {
-                chapter.startTimeMs + 2_000L
-            } else {
-                chapter.startTimeMs
-            }
-            curPos >= effectiveStart && curPos < chapter.endTimeMs
+            curPos >= chapter.startTimeMs && curPos < chapter.endTimeMs
         }
     }
-    val terminalOutro = remember(chapters, duration) {
-        chapters.lastOrNull {
-            it.type == ChapterType.OUTRO &&
-                (duration <= 0L || (duration - it.endTimeMs) <= 120_000L)
-        }
-    }
-    // Only reveal "Up next" after any Skip Outro pill has been clicked or auto-faded
-    // (or playback reached ENDED / moved past a non-terminal outro).
-    val hasOutroBeenHandled = terminalOutro == null ||
-        terminalOutro.id in dismissedOutroIds ||
-        isAtEnd ||
-        (duration > 0L && terminalOutro.endTimeMs < duration && curPos >= terminalOutro.endTimeMs && remainingMs in 0L..45_000L)
-
-    // An outro/credits segment in the middle of a movie or multi-episode file does not mean the video is ending
-    val isTerminalOutro = activeChapter?.type == ChapterType.OUTRO &&
-        duration > 20_000L &&
-        (duration - activeChapter.endTimeMs) <= 120_000L
     val isSkippableActive = activeChapter?.type == ChapterType.INTRO ||
         activeChapter?.type == ChapterType.RECAP
-    val isVisible = isCurrentVideoPosition && hasOutroBeenHandled && (isNearEnd || isAtEnd || isTerminalOutro)
+
+    val shouldShow = isCurrentVideoPosition && (isNearEnd || isAtEnd)
+    var autoHidden by remember(currentQueueVideoId) { mutableStateOf(false) }
+
+    LaunchedEffect(shouldShow, currentQueueVideoId) {
+        if (shouldShow) {
+            autoHidden = false
+            kotlinx.coroutines.delay(5_000L)
+            autoHidden = true
+        } else {
+            autoHidden = false
+        }
+    }
+
+    val isVisible = shouldShow && !autoHidden
 
     val normalPad = when {
         isVeryCompact -> 82.dp
         isCompact -> 112.dp
         else -> 142.dp
     }
-    val outroPad = when {
+    val stackedPad = when {
         isVeryCompact -> 118.dp
         isCompact -> 152.dp
         else -> 188.dp
@@ -3177,49 +3131,29 @@ fun FloatingNextEpisodePill(
             ) + fadeOut(tween(150))
         },
         modifier = modifier
-            .padding(bottom = if (isSkippableActive) outroPad else normalPad, end = endPad)
+            .padding(bottom = if (isSkippableActive) stackedPad else normalPad, end = endPad)
     ) {
-        val nextVid = queue.items.getOrNull(queue.currentIndex + 1)
-        if (nextVid != null) {
-            Row(
-                modifier = Modifier
-                    .playerGlass(RoundedCornerShape(32.dp))
-                    .clickable {
-                        onPlayNext(queue.currentIndex + 1)
-                    }
-                    .padding(
-                        horizontal = if (isVeryCompact) 10.dp else if (isCompact) 12.dp else 16.dp,
-                        vertical = if (isVeryCompact) 6.dp else if (isCompact) 7.dp else 9.dp
-                    ),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(verticalArrangement = Arrangement.Center) {
-                    Text(
-                        text = "Up next",
-                        color = ExcavPalette.TextMuted,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Medium,
-                            fontSize = if (isVeryCompact) 9.sp else 10.sp,
-                            letterSpacing = 0.4.sp
-                        ),
-                        maxLines = 1
-                    )
-                    Spacer(Modifier.height(1.dp))
-                    Text(
-                        text = nextVid.displayName,
-                        color = Color.White,
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = if (isVeryCompact) 10.5.sp else if (isCompact) 11.5.sp else 13.sp
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(
-                            max = if (isVeryCompact) 118.dp else if (isCompact) 150.dp else 220.dp
-                        )
-                    )
+        Row(
+            modifier = Modifier
+                .playerGlass(RoundedCornerShape(32.dp))
+                .clickable {
+                    onPlayNext(queue.currentIndex + 1)
                 }
-            }
+                .padding(
+                    horizontal = if (isVeryCompact) 12.dp else if (isCompact) 14.dp else 18.dp,
+                    vertical = if (isVeryCompact) 6.dp else if (isCompact) 7.dp else 9.dp
+                ),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Next Video",
+                color = Color.White,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = if (isVeryCompact) 10.5.sp else if (isCompact) 11.5.sp else 13.sp
+                ),
+                maxLines = 1
+            )
         }
     }
 }

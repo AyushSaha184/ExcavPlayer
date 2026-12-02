@@ -1724,8 +1724,8 @@ class PlayerManager @Inject constructor(
     ): List<MediaChapter>? {
         if (row == null || video.dateModifiedSeconds <= 0L) return null
         if (row.dateModifiedSeconds != video.dateModifiedSeconds) return null
-        if (!row.chaptersJson.startsWith("v4:")) return null
-        val jsonPayload = row.chaptersJson.removePrefix("v4:")
+        if (!row.chaptersJson.startsWith("v5:")) return null
+        val jsonPayload = row.chaptersJson.removePrefix("v5:")
         return runCatching {
             chapterExtractor.filterSkipSegments(
                 ChapterCacheJson.decodeFromString<List<CachedChapterDto>>(jsonPayload).map { dto ->
@@ -1815,7 +1815,7 @@ class PlayerManager @Inject constructor(
     ) {
         if (video.dateModifiedSeconds <= 0L) return
         runCatching {
-            val encoded = "v4:" + ChapterCacheJson.encodeToString(
+            val encoded = "v5:" + ChapterCacheJson.encodeToString(
                 chapters.map { ch ->
                     CachedChapterDto(
                         id = ch.id,
