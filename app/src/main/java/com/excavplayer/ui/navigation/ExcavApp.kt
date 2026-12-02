@@ -219,7 +219,11 @@ fun ExcavApp(
                     ) {
                     val isUpdateInProgress = updateState is com.excavplayer.update.UpdateState.Downloading
                     if (library.loading || isUpdateInProgress) {
-                        SkeletonLoadingScreen(tab = tab)
+                        SkeletonLoadingScreen(
+                            tab = tab,
+                            library = library,
+                            continueWatchingEnabled = settings.continueWatchingEnabled
+                        )
                     } else {
                             AnimatedContent(
                                 targetState = tab,
