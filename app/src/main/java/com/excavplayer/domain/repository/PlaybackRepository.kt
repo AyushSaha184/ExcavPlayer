@@ -10,6 +10,7 @@ interface PlaybackRepository {
     suspend fun savePlaybackState(state: PlaybackState)
     fun observeContinueWatching(threshold: Float = 0.95f): Flow<List<Video>>
     suspend fun dismissFromContinueWatching(videoId: String)
+    suspend fun clearContinueWatchingDismissal(videoId: String)
     suspend fun clearPlaybackState(videoId: String)
     suspend fun clearAllPlaybackStates()
 }

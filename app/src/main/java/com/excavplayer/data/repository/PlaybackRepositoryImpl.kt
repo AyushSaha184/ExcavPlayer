@@ -61,6 +61,10 @@ class PlaybackRepositoryImpl @Inject constructor(
         videoDao.dismissFromContinueWatching(videoId)
     }
 
+    override suspend fun clearContinueWatchingDismissal(videoId: String) = withContext(dispatchers.io) {
+        videoDao.undismissFromContinueWatching(videoId)
+    }
+
     override suspend fun clearPlaybackState(videoId: String) = withContext(dispatchers.io) {
         playbackDao.deletePlaybackState(videoId)
     }

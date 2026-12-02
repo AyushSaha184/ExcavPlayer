@@ -629,6 +629,106 @@ class ChapterExtractorTest {
         assertEquals("640 kbps", VideoMediaInfoInspector.formatBitrate(640_000L))
     }
 
+    @Test
+    fun testOutroDetectionHandlesUnderscoresForeignTitlesAndPreviewTrails() {
+        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("end_credits"))
+        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("movie_credits"))
+        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("End"))
+        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("The End"))
+        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("ED1a"))
+        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("Créditos finales"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("After-Credits Scene"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("The End of Summer"))
+
+        val raw = listOf(
+            RawChapter("c1", "00:00:00", 0L),
+            RawChapter("c2", "00:01:30", 90_000L),
+            RawChapter("c3", "00:21:00", 1_260_000L), // 45s generic credits before preview
+            RawChapter("c4", "Next Episode Preview", 1_305_000L),
+            RawChapter("c5", "00:22:10", 1_330_000L) // 10s studio card
+        )
+        val normalized = extractor.sanitizeAndNormalize(raw, videoDurationMs = 1_340_000L)
+        assertEquals(ChapterType.OUTRO, normalized[2].type)
+        assertEquals(ChapterType.PREVIEW, normalized[3].type)
+        assertEquals(ChapterType.REGULAR, normalized[4].type)
+    }
+
+    @Test
+    fun testExtractMkvWithManyClustersAndInfoDuration() {
+        val atom0 = ebmlElement(
+            0xB6L,
+            concat(
+                ebmlElement(0x91L, uIntBytes(1_260_000L * 1_000_000L, minLen = 6)),
+                ebmlElement(0x80L, ebmlElement(0x85L, "Credits".toByteArray(StandardCharsets.UTF_8)))
+            )
+        )
+        val edition = ebmlElement(0x45B9L, atom0)
+        val chaptersElem = ebmlElement(0x1043A770L, edition)
+        val info = ebmlElement(
+            0x1549A966L,
+            concat(
+                ebmlElement(0x2AD7B1L, uIntBytes(1_000_000L)),
+                ebmlElement(
+                    0x4489L,
+                    ByteBuffer.allocate(8).putDouble(1_350_000.0).array()
+                )
+            )
+        )
+        val clusters = ByteArrayOutputStream()
+        val singleCluster = ebmlElement(0x1F43B675L, byteArrayOf(0xE7.toByte(), 0x81.toByte(), 0x00))
+        repeat(4500) { clusters.write(singleCluster) }
+        val ebmlHeader = ebmlElement(0x1A45DFA3L, byteArrayOf(0x42, 0x86.toByte(), 0x81.toByte(), 0x01))
+        val segment = ebmlElement(0x18538067L, concat(info, clusters.toByteArray(), chaptersElem))
+
+        val (raw, parsedDur) = extractor.extractFromSeekableWithDuration(
+            ByteArraySeekableSource(concat(ebmlHeader, segment)),
+            "long_no_seekhead.mkv"
+        )
+        assertEquals(1_350_000L, parsedDur)
+        assertEquals(1, raw.size)
+        assertEquals("Credits", raw[0].title)
+        val normalized = extractor.sanitizeAndNormalize(raw, parsedDur)
+        assertEquals(ChapterType.OUTRO, normalized[0].type)
+        assertEquals(1_350_000L, normalized[0].endTimeMs)
+    }
+
+    @Test
+    fun testExtractMp4MvhdDurationAndOutroWithoutExplicitEnd() {
+        val mvhdPayload = ByteBuffer.allocate(16)
+            .putInt(0) // creation
+            .putInt(0) // modification
+            .putInt(1000) // timescale
+            .putInt(1_420_000) // duration ms
+            .array()
+        val mvhd = fullBox("mvhd", 0, mvhdPayload)
+
+        val ch0Title = "Episode".toByteArray(StandardCharsets.UTF_8)
+        val ch1Title = "End Credits".toByteArray(StandardCharsets.UTF_8)
+        val chplBody = ByteArrayOutputStream().apply {
+            write(byteArrayOf(0, 0, 0, 0, 2)) // reserved + count = 2
+            write(ByteBuffer.allocate(8).putLong(0L).array())
+            write(ch0Title.size)
+            write(ch0Title)
+            write(ByteBuffer.allocate(8).putLong(1_330_000L * 10_000L).array())
+            write(ch1Title.size)
+            write(ch1Title)
+        }.toByteArray()
+        val udta = mp4Box("udta", fullBox("chpl", 1, chplBody))
+        val ftyp = mp4Box("ftyp", "isom".toByteArray(StandardCharsets.ISO_8859_1))
+        val moov = mp4Box("moov", concat(mvhd, udta))
+
+        val (raw, parsedDur) = extractor.extractFromSeekableWithDuration(
+            ByteArraySeekableSource(concat(ftyp, moov)),
+            "movie.mp4"
+        )
+        assertEquals(1_420_000L, parsedDur)
+        assertEquals(2, raw.size)
+        val normalized = extractor.sanitizeAndNormalize(raw, parsedDur)
+        assertEquals(ChapterType.OUTRO, normalized[1].type)
+        assertEquals(1_330_000L, normalized[1].startTimeMs)
+        assertEquals(1_420_000L, normalized[1].endTimeMs)
+    }
+
     private fun qtTextSample(title: String): ByteArray {
         val utf8 = title.toByteArray(StandardCharsets.UTF_8)
         return ByteBuffer.allocate(2 + utf8.size).putShort(utf8.size.toShort()).put(utf8).array()

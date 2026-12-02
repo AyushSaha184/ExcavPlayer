@@ -62,17 +62,18 @@ class ChapterExtractor @Inject constructor(
 
             // 2. Parse container directly over SeekableSource (local path or SAF/MediaStore content:// FD)
             val source = SeekableSourceOpener.open(context, uriString, localPath)
-            val containerRaw = if (source != null) {
+            val (containerRaw, containerDurationMs) = if (source != null) {
                 source.use { seekable ->
-                    extractFromSeekable(seekable, uriHint = localPath ?: uriString)
+                    extractFromSeekableWithDuration(seekable, uriHint = localPath ?: uriString)
                 }
             } else {
-                emptyList()
+                emptyList<RawChapter>() to null
             }
 
             if (containerRaw.isNotEmpty()) {
-                val normalized = sanitizeAndNormalize(containerRaw, videoDurationMs)
-                logger.i(TAG, "Extracted ${normalized.size} container chapters for $uriString")
+                val resolvedDuration = videoDurationMs?.takeIf { it > 0L } ?: containerDurationMs
+                val normalized = sanitizeAndNormalize(containerRaw, resolvedDuration)
+                logger.i(TAG, "Extracted ${normalized.size} container chapters for $uriString (dur=$resolvedDuration)")
                 return@withContext normalized
             }
 
@@ -121,37 +122,56 @@ class ChapterExtractor @Inject constructor(
         }.getOrElse { emptyList<RawChapter>() to null }
     }
 
-    internal fun extractFromSeekable(source: SeekableSource, uriHint: String = ""): List<RawChapter> {
+    internal fun extractFromSeekable(source: SeekableSource, uriHint: String = ""): List<RawChapter> =
+        extractFromSeekableWithDuration(source, uriHint).first
+
+    internal fun extractFromSeekableWithDuration(
+        source: SeekableSource,
+        uriHint: String = ""
+    ): Pair<List<RawChapter>, Long?> {
         val ext = uriHint.substringAfterLast('.', "").lowercase()
-        val parsed = when {
+        return when {
             MatroskaChapterParser.looksLikeEbml(source) || ext in setOf("mkv", "mka", "webm") -> {
-                val mkv = runCatching { MatroskaChapterParser.parse(source) }.getOrElse {
+                val mkv = runCatching { MatroskaChapterParser.parseWithDuration(source) }.getOrElse {
                     logger.d(TAG, "Matroska chapter parse failed: ${it.message}")
-                    emptyList()
+                    emptyList<RawChapter>() to null
                 }
-                if (mkv.isNotEmpty()) mkv else tryMp4Fallback(source)
+                if (mkv.first.isNotEmpty()) mkv else tryMp4FallbackWithDuration(source, mkv.second)
             }
             Mp4ChapterParser.looksLikeIsoBmff(source) || ext in setOf("mp4", "m4v", "m4a", "mov", "3gp") -> {
-                val mp4 = runCatching { Mp4ChapterParser.parse(source) }.getOrElse {
+                val mp4 = runCatching { Mp4ChapterParser.parseWithDuration(source) }.getOrElse {
                     logger.d(TAG, "MP4 chapter parse failed: ${it.message}")
-                    emptyList()
+                    emptyList<RawChapter>() to null
                 }
-                if (mp4.isNotEmpty()) mp4 else tryMkvFallback(source)
+                if (mp4.first.isNotEmpty()) mp4 else tryMkvFallbackWithDuration(source, mp4.second)
             }
-            else -> emptyList()
+            else -> emptyList<RawChapter>() to null
         }
-        return parsed
     }
 
-    private fun tryMp4Fallback(source: SeekableSource): List<RawChapter> =
+    private fun tryMp4FallbackWithDuration(
+        source: SeekableSource,
+        existingDurationMs: Long?
+    ): Pair<List<RawChapter>, Long?> =
         if (Mp4ChapterParser.looksLikeIsoBmff(source)) {
-            runCatching { Mp4ChapterParser.parse(source) }.getOrDefault(emptyList())
-        } else emptyList()
+            val mp4 = runCatching { Mp4ChapterParser.parseWithDuration(source) }
+                .getOrDefault(emptyList<RawChapter>() to null)
+            mp4.first to (mp4.second ?: existingDurationMs)
+        } else {
+            emptyList<RawChapter>() to existingDurationMs
+        }
 
-    private fun tryMkvFallback(source: SeekableSource): List<RawChapter> =
+    private fun tryMkvFallbackWithDuration(
+        source: SeekableSource,
+        existingDurationMs: Long?
+    ): Pair<List<RawChapter>, Long?> =
         if (MatroskaChapterParser.looksLikeEbml(source)) {
-            runCatching { MatroskaChapterParser.parse(source) }.getOrDefault(emptyList())
-        } else emptyList()
+            val mkv = runCatching { MatroskaChapterParser.parseWithDuration(source) }
+                .getOrDefault(emptyList<RawChapter>() to null)
+            mkv.first to (mkv.second ?: existingDurationMs)
+        } else {
+            emptyList<RawChapter>() to existingDurationMs
+        }
 
     /**
      * Extracts dynamic chapters exposed by Media3 Tracks metadata (ID3 ChapterFrame, Vorbis comments).
@@ -311,19 +331,28 @@ class ChapterExtractor @Inject constructor(
             val minOutroStartMs = maxOf((videoDurationMs * 0.65).toLong(), videoDurationMs - 900_000L)
             val maxOutroDurMs = if (videoDurationMs >= 2_400_000L) 900_000L else 300_000L
             val lastIdx = updated.lastIndex
-            val lastDur = if (lastIdx >= 0) updated[lastIdx].endTimeMs - updated[lastIdx].startTimeMs else 0L
+            val lastCh = updated.getOrNull(lastIdx)
+            val lastDur = if (lastCh != null) lastCh.endTimeMs - lastCh.startTimeMs else 0L
             val prevIdx = lastIdx - 1
-            val prevDur = if (prevIdx >= 1) updated[prevIdx].endTimeMs - updated[prevIdx].startTimeMs else 0L
-            // If the final chapter is a short post-credits scene / logo (<= 120s) and the preceding chapter
-            // looks like a full credit roll (longer than the final chapter and >= 60s), prefer the preceding chapter.
-            val preferPrevAsCredits = prevIdx >= 1 && lastDur <= 120_000L && prevDur >= 60_000L && prevDur > lastDur
-            val candidateIndices = if (preferPrevAsCredits) {
-                listOf(prevIdx, lastIdx)
-            } else {
-                listOfNotNull(
-                    lastIdx.takeIf { it >= 1 },
-                    prevIdx.takeIf { it >= 1 && lastDur <= 120_000L }
-                )
+            val prevCh = updated.getOrNull(prevIdx)
+            val prevDur = if (prevIdx >= 1 && prevCh != null) prevCh.endTimeMs - prevCh.startTimeMs else 0L
+            val prev2Idx = lastIdx - 2
+            val prev2Ch = updated.getOrNull(prev2Idx)
+            val prev2Dur = if (prev2Idx >= 1 && prev2Ch != null) prev2Ch.endTimeMs - prev2Ch.startTimeMs else 0L
+
+            val tailIsShortOrPreview = lastCh?.type == ChapterType.PREVIEW || lastDur <= 120_000L
+            val preferPrevAsCredits = prevIdx >= 1 && tailIsShortOrPreview && prevDur >= 30_000L &&
+                (lastCh?.type == ChapterType.PREVIEW || prevDur > lastDur)
+            val prevIsShortOrPreview = prevCh?.type == ChapterType.PREVIEW || prevDur <= 120_000L
+            val preferPrev2AsCredits = prev2Idx >= 1 && tailIsShortOrPreview && prevIsShortOrPreview &&
+                prev2Dur >= 30_000L && prev2Dur > prevDur
+
+            val candidateIndices = buildList {
+                if (preferPrev2AsCredits) add(prev2Idx)
+                if (preferPrevAsCredits) add(prevIdx)
+                if (lastIdx >= 1) add(lastIdx)
+                if (prevIdx >= 1 && tailIsShortOrPreview && prevIdx !in this) add(prevIdx)
+                if (prev2Idx >= 1 && tailIsShortOrPreview && prevIsShortOrPreview && prev2Idx !in this) add(prev2Idx)
             }
             for (idx in candidateIndices) {
                 val ch = updated[idx]
@@ -334,7 +363,7 @@ class ChapterExtractor @Inject constructor(
                 if (ch.type == ChapterType.REGULAR &&
                     MediaChapter.isGenericTitle(ch.title) &&
                     ch.startTimeMs >= minOutroStartMs &&
-                    segDur in 20_000L..maxOutroDurMs &&
+                    segDur in 15_000L..maxOutroDurMs &&
                     hasLongBodyBefore
                 ) {
                     updated[idx] = ch.copy(title = "Outro", type = ChapterType.OUTRO)

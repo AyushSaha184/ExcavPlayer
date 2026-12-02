@@ -116,4 +116,18 @@ class PlayerErrorMapperTest {
         assertThat(domainError).isInstanceOf(PlaybackError.MalformedSubtitleError::class.java)
         assertThat(domainError.cause).isSameInstanceAs(ex)
     }
+
+    @Test
+    fun `maps legacy subtitle runtime check failure to MalformedSubtitleError`() {
+        val ex = PlaybackException(
+            "Unexpected runtime error",
+            IllegalStateException("Legacy decoding is disabled, can't handle text/x-unknown samples (expected application/media3-cues)."),
+            PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK
+        )
+
+        val domainError = PlayerErrorMapper.map(ex)
+        assertThat(domainError).isInstanceOf(PlaybackError.MalformedSubtitleError::class.java)
+        assertThat(domainError.message).isEqualTo("This video contains an unsupported subtitle format.")
+        assertThat(domainError.isRecoverable).isTrue()
+    }
 }

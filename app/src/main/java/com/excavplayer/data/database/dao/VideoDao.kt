@@ -237,6 +237,9 @@ interface VideoDao {
     @Query("INSERT OR REPLACE INTO dismissed_continue_watching (video_id) VALUES (:videoId)")
     suspend fun dismissFromContinueWatching(videoId: String)
 
+    @Query("DELETE FROM dismissed_continue_watching WHERE video_id = :videoId")
+    suspend fun undismissFromContinueWatching(videoId: String)
+
     @androidx.room.Upsert
     suspend fun insertVideos(videos: List<VideoEntity>)
 

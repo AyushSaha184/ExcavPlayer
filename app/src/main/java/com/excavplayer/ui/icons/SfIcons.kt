@@ -22,15 +22,31 @@ object SfIcons {
     val Home: ImageVector by lazy { bold(SfSymbols.Monochrome.SFMusicNoteHouse) }
     val Performance: ImageVector by lazy { bold(SfSymbols.Monochrome.SFGaugeWithDotsNeedle67percent) }
     val Playback: ImageVector by lazy { bold(SfSymbols.Monochrome.SFPlay) }
-    val Subtitles: ImageVector by lazy { bold(SfSymbols.Monochrome.SFCharacterBubble) }
+    val AutoResume: ImageVector by lazy { bold(SfSymbols.Monochrome.SFPlayCircle) }
+    val AutoplayNext: ImageVector by lazy { bold(SfSymbols.Monochrome.SFForwardEnd) }
+    val ScreenLockPause: ImageVector by lazy { bold(SfSymbols.Monochrome.SFLockDisplay) }
+    val HardwareAccel: ImageVector by lazy { bold(SfSymbols.Monochrome.SFCpu) }
+    val RefreshRate: ImageVector by lazy { bold(SfSymbols.Monochrome.SFDisplay) }
+    val MediaFit: ImageVector by lazy { bold(SfSymbols.Monochrome.SFAspectratio) }
+    val ContinueWatching: ImageVector by lazy { bold(SfSymbols.Monochrome.SFPlaySquareStack) }
+    val AudioTrack: ImageVector by lazy { bold(SfSymbols.Monochrome.SFWaveform) }
+    val BrightnessGesture: ImageVector by lazy { bold(SfSymbols.Monochrome.SFSliderHorizontalBelowSunMax) }
+    val FastForward: ImageVector by lazy { bold(SfSymbols.Monochrome.SFForward) }
+    val BlurOff: ImageVector by lazy { bold(SfSymbols.Monochrome.SFEyeSlash) }
+    val AnimationsOff: ImageVector by lazy { bold(SfSymbols.Monochrome.SFBoltSlash) }
+    val Rescan: ImageVector by lazy { bold(SfSymbols.Monochrome.SFArrowClockwise) }
+    val UpdateCheck: ImageVector by lazy { bold(SfSymbols.Monochrome.SFArrowDownCircle) }
+    val SourceCode: ImageVector by lazy { bold(SfSymbols.Monochrome.SFChevronLeftForwardslashChevronRight) }
+    val Changelog: ImageVector by lazy { bold(SfSymbols.Monochrome.SFListBulletClipboard) }
+    val Subtitles: ImageVector by lazy { bold(SfSymbols.Monochrome.SFCaptionsBubble) }
     val Gestures: ImageVector by lazy { bold(SfSymbols.Monochrome.SFHandTap) }
     val Display: ImageVector by lazy { bold(SfSymbols.Monochrome.SFSunMax) }
     val AutoAwesome: ImageVector by lazy { bold(SfSymbols.Monochrome.SFSparkles) }
     val Volume: ImageVector by lazy { bold(SfSymbols.Monochrome.SFSpeakerWave2) }
     val Brightness: ImageVector by lazy { bold(SfSymbols.Monochrome.SFSunMax) }
     val Speed: ImageVector by lazy { bold(SfSymbols.Monochrome.SFGaugeWithDotsNeedle67percent) }
-    val Repeat: ImageVector by lazy { bold(SfSymbols.Monochrome.SFArrowTrianglehead2Clockwise) }
-    val Orientation: ImageVector by lazy { bold(SfSymbols.Monochrome.SFArrowUpLeftAndArrowDownRight) }
+    val Repeat: ImageVector by lazy { bold(SfSymbols.Monochrome.SFRepeat) }
+    val Orientation: ImageVector by lazy { bold(SfSymbols.Monochrome.SFArrowTrianglehead2ClockwiseRotate90) }
     val Info: ImageVector by lazy { bold(SfSymbols.Monochrome.SFInfo) }
     val Language: ImageVector by lazy { bold(SfSymbols.Monochrome.SFGlobe) }
     val Headphones: ImageVector by lazy { bold(SfSymbols.Monochrome.SFHeadphones) }
@@ -40,6 +56,7 @@ object SfIcons {
     val Refresh: ImageVector by lazy { bold(SfSymbols.Monochrome.SFArrowTrianglehead2Clockwise) }
     val Trash: ImageVector by lazy { bold(SfSymbols.Monochrome.SFTrash) }
     val Pencil: ImageVector by lazy { bold(SfSymbols.Monochrome.SFPencil) }
+    val Warning: ImageVector by lazy { bold(SfSymbols.Monochrome.SFExclamationmarkTriangle) }
 
     internal const val BOLD_STROKE = 0.9f
     internal const val CANVAS = 31f

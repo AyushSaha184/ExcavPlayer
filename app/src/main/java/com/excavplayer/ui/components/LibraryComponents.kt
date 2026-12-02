@@ -114,14 +114,14 @@ private val SelectionDimFade = tween<Float>(
     easing = ExcavEaseOut
 )
 
-private val CardOuterShape = RoundedCornerShape(
+internal val CardOuterShape = RoundedCornerShape(
     topStart = 28.dp,
     topEnd = 28.dp,
     bottomStart = 38.dp,
     bottomEnd = 38.dp
 )
 
-private val CardInnerThumbShape = RoundedCornerShape(
+internal val CardInnerThumbShape = RoundedCornerShape(
     topStart = 28.dp,
     topEnd = 28.dp,
     bottomStart = 14.dp,
@@ -2158,7 +2158,6 @@ fun VideoOptionsMenu(
                                 InWindowMenuItem(
                                     text = "Remove from Continue Watching",
                                     icon = Icons.Default.VisibilityOff,
-                                    contentColor = ExcavPalette.TextMuted,
                                     onClick = {
                                         host.dismiss()
                                         onRemove()
@@ -2227,7 +2226,7 @@ fun VideoOptionsMenu(
                     Icon(
                         imageVector = Icons.Default.VisibilityOff,
                         contentDescription = null,
-                        tint = ExcavPalette.TextMuted
+                        tint = ExcavPalette.Text
                     )
                 },
                 onClick = {

@@ -75,6 +75,7 @@ class TrackManager {
             if (group.type == C.TRACK_TYPE_TEXT) {
                 val mediaTrackGroup = group.mediaTrackGroup
                 for (i in 0 until mediaTrackGroup.length) {
+                    if (!group.isTrackSupported(i)) continue
                     val format = mediaTrackGroup.getFormat(i)
                     val id = format.id ?: "sub_${mediaTrackGroup.id}_$i"
                     val label = buildSubtitleLabel(format, i)
@@ -131,6 +132,11 @@ class TrackManager {
                         else -> "track_${mediaTrackGroup.id}_$i"
                     }
                     if (id == targetTrackId) {
+                        if (trackType == C.TRACK_TYPE_TEXT && !group.isTrackSupported(i)) {
+                            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                            player.trackSelectionParameters = builder.build()
+                            return
+                        }
                         builder.setOverrideForType(TrackSelectionOverride(mediaTrackGroup, i))
                         player.trackSelectionParameters = builder.build()
                         return

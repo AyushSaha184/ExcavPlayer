@@ -45,7 +45,9 @@ internal object Mp4ChapterParser {
         return box != null && box.type in KNOWN_ROOT_BOXES
     }
 
-    fun parse(source: SeekableSource): List<RawChapter> {
+    fun parse(source: SeekableSource): List<RawChapter> = parseWithDuration(source).first
+
+    fun parseWithDuration(source: SeekableSource): Pair<List<RawChapter>, Long?> {
         source.position = 0L
         var moovEnd = -1L
         var moovDataStart = -1L
@@ -62,15 +64,17 @@ internal object Mp4ChapterParser {
             source.position = box.boxEnd
         }
 
-        if (moovDataStart < 0L || moovEnd <= moovDataStart) return emptyList()
+        if (moovDataStart < 0L || moovEnd <= moovDataStart) return emptyList<RawChapter>() to null
 
         val neroChapters = mutableListOf<RawChapter>()
         val tracks = mutableListOf<TrackAtom>()
+        var movieDurationMs: Long? = null
 
         source.position = moovDataStart
         while (source.position + 8 <= moovEnd) {
             val child = readBoxHeader(source, moovEnd) ?: break
             when (child.type) {
+                "mvhd" -> movieDurationMs = parseMvhdDurationMs(source, child.boxEnd) ?: movieDurationMs
                 "udta" -> parseUdtaForChpl(source, child.dataStart, child.boxEnd, neroChapters)
                 "meta" -> if (child.boxEnd - child.dataStart > 12) {
                     parseUdtaForChpl(source, child.dataStart + 4L, child.boxEnd, neroChapters)
@@ -83,13 +87,39 @@ internal object Mp4ChapterParser {
 
         val quickTimeChapters = extractQuickTimeTrackChapters(source, tracks)
 
-        return when {
+        val chapters = when {
             quickTimeChapters.isNotEmpty() && neroChapters.isNotEmpty() -> {
                 if (quickTimeChapters.size >= neroChapters.size) quickTimeChapters else neroChapters
             }
             quickTimeChapters.isNotEmpty() -> quickTimeChapters
             else -> neroChapters
         }
+        return chapters to movieDurationMs
+    }
+
+    private fun parseMvhdDurationMs(source: SeekableSource, boxEnd: Long): Long? {
+        if (source.position + 20 > boxEnd) return null
+        val version = source.readByte() ?: return null
+        source.skip(3) // flags
+        val timescale: Long?
+        val duration: Long?
+        when (version) {
+            0 -> {
+                if (source.position + 16 > boxEnd) return null
+                source.skip(8) // creation_time + modification_time
+                timescale = source.readUInt32BE()
+                duration = source.readUInt32BE()?.takeIf { it != 0xFFFF_FFFFL }
+            }
+            1 -> {
+                if (source.position + 28 > boxEnd) return null
+                source.skip(16) // creation_time + modification_time
+                timescale = source.readUInt32BE()
+                duration = source.readUInt64BE()?.takeIf { it >= 0L }
+            }
+            else -> return null
+        }
+        if (timescale == null || timescale <= 0L || duration == null || duration <= 0L) return null
+        return ((duration.toDouble() * 1000.0) / timescale.toDouble()).toLong().takeIf { it > 0L }
     }
 
     private fun parseUdtaForChpl(

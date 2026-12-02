@@ -107,6 +107,7 @@ fun ExcavApp(
     val settings by vm.userSettings.collectAsStateWithLifecycle()
     val sortOption by vm.videoSortOption.collectAsStateWithLifecycle()
     val userMessage by vm.userMessage.collectAsStateWithLifecycle()
+    val updateState by vm.updateState.collectAsStateWithLifecycle()
 
     var restoredFolder by rememberSaveable { mutableStateOf(false) }
 
@@ -216,16 +217,11 @@ fun ExcavApp(
                             .fillMaxSize()
                             .then(if (useGlass) Modifier.layerBackdrop(appBackdrop!!) else Modifier)
                     ) {
-                    if (library.loading) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(24.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                RoseThreeLoader(size = 32.dp)
-                            }
-                        } else {
+                    val isUpdateInProgress = updateState is com.excavplayer.update.UpdateState.Downloading ||
+                        updateState is com.excavplayer.update.UpdateState.Installing
+                    if (library.loading || isUpdateInProgress) {
+                        SkeletonLoadingScreen(tab = tab)
+                    } else {
                             AnimatedContent(
                                 targetState = tab,
                                 transitionSpec = {
@@ -383,7 +379,6 @@ fun ExcavApp(
             InWindowMenuHost(host = inWindowMenuHost)
 
             // In-App Update Dialog (Release Notes, Download Progress, and Installation)
-            val updateState by vm.updateState.collectAsStateWithLifecycle()
             UpdateDialog(
                 updateState = updateState,
                 onDownload = { asset -> vm.downloadAndInstallUpdate(asset) },

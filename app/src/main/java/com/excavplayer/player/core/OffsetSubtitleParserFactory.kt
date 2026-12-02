@@ -6,6 +6,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.text.CuesWithTiming
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import androidx.media3.extractor.text.SubtitleParser
+import com.excavplayer.subtitles.SubtitleUriResolver
 
 @UnstableApi
 class OffsetSubtitleParserFactory(
@@ -13,12 +14,23 @@ class OffsetSubtitleParserFactory(
     private val getDelayUs: () -> Long
 ) : SubtitleParser.Factory {
 
-    override fun supportsFormat(format: Format): Boolean = delegate.supportsFormat(format)
+    private fun canonicalizeFormat(format: Format): Format {
+        val normalizedMime = SubtitleUriResolver.normalizeSubtitleMime(format.sampleMimeType)
+        return if (normalizedMime != null && normalizedMime != format.sampleMimeType) {
+            format.buildUpon().setSampleMimeType(normalizedMime).build()
+        } else {
+            format
+        }
+    }
 
-    override fun getCueReplacementBehavior(format: Format): Int = delegate.getCueReplacementBehavior(format)
+    override fun supportsFormat(format: Format): Boolean =
+        delegate.supportsFormat(canonicalizeFormat(format))
+
+    override fun getCueReplacementBehavior(format: Format): Int =
+        delegate.getCueReplacementBehavior(canonicalizeFormat(format))
 
     override fun create(format: Format): SubtitleParser {
-        val baseParser = delegate.create(format)
+        val baseParser = delegate.create(canonicalizeFormat(format))
         return object : SubtitleParser {
             override fun parse(
                 data: ByteArray,

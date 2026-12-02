@@ -44,6 +44,26 @@ internal class ResilientExtractorsFactory(
         .setMp4ExtractorFlags(Mp4Extractor.FLAG_WORKAROUND_IGNORE_EDIT_LISTS)
         .setFragmentedMp4ExtractorFlags(FragmentedMp4Extractor.FLAG_WORKAROUND_IGNORE_EDIT_LISTS)
         .setSubtitleParserFactory(subtitleParserFactory)
+        .apply {
+            @Suppress("DEPRECATION")
+            experimentalSetTextTrackTranscodingEnabled(true)
+        }
+
+    @Deprecated("Overrides deprecated ExtractorsFactory hook to forward text transcoding flag to delegate")
+    override fun experimentalSetTextTrackTranscodingEnabled(
+        textTrackTranscodingEnabled: Boolean
+    ): ExtractorsFactory {
+        @Suppress("DEPRECATION")
+        delegate.experimentalSetTextTrackTranscodingEnabled(textTrackTranscodingEnabled)
+        return this
+    }
+
+    override fun setSubtitleParserFactory(
+        subtitleParserFactory: SubtitleParser.Factory
+    ): ExtractorsFactory {
+        delegate.setSubtitleParserFactory(subtitleParserFactory)
+        return this
+    }
 
     override fun createExtractors(): Array<Extractor> = delegate.createExtractors()
 

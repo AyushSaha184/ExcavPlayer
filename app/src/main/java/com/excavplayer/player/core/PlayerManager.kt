@@ -3,8 +3,9 @@ package com.excavplayer.player.core
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.provider.OpenableColumns
+import android.os.Looper
 import com.excavplayer.service.PlaybackService
+import com.excavplayer.subtitles.SubtitleUriResolver
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -142,7 +143,9 @@ class PlayerManager @Inject constructor(
     private val activeExternalSubtitles = mutableListOf<MediaItem.SubtitleConfiguration>()
     private val decoderInfoCache = ConcurrentHashMap<String, List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo>>()
     private val baseMediaItemCache = android.util.LruCache<String, MediaItem>(8)
+    private val positionCache = ConcurrentHashMap<String, Long>()
     private var coarsePrefetchJob: Job? = null
+    private var chapterRefreshVideoId: String? = null
     private val hasDolbyVisionHardware: Boolean by lazy {
         try {
             MediaCodecUtil.getDecoderInfos(MimeTypes.VIDEO_DOLBY_VISION, false, false).isNotEmpty()
@@ -187,6 +190,19 @@ class PlayerManager @Inject constructor(
                     // high speeds (3x-5x) never trigger device AudioTrack IllegalArgumentException.
                     .setEnableAudioTrackPlaybackParams(false)
                     .build()
+            }
+
+            override fun buildTextRenderers(
+                context: Context,
+                output: androidx.media3.exoplayer.text.TextOutput,
+                outputLooper: Looper,
+                extensionRendererMode: Int,
+                out: ArrayList<androidx.media3.exoplayer.Renderer>
+            ) {
+                val renderer = androidx.media3.exoplayer.text.TextRenderer(output, outputLooper)
+                @Suppress("DEPRECATION")
+                renderer.experimentalSetLegacyDecodingEnabled(true)
+                out.add(renderer)
             }
         }
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
@@ -325,11 +341,15 @@ class PlayerManager @Inject constructor(
 
                     if (currentSec != lastSecond || dur != _playbackPosition.value.durationMs) {
                         lastSecond = currentSec
+                        val activeVideoId = _state.value.currentVideo?.id
+                        if (activeVideoId != null && pos > 0L) {
+                            positionCache[activeVideoId] = pos
+                        }
                         _playbackPosition.value = PlaybackPosition(
                             currentPositionMs = pos,
                             durationMs = dur,
                             bufferedPositionMs = buffered,
-                            videoId = _state.value.currentVideo?.id
+                            videoId = activeVideoId
                         )
                     }
                 }
@@ -341,6 +361,15 @@ class PlayerManager @Inject constructor(
     override suspend fun play(video: Video, startPositionMs: Long?) = withContext(dispatchers.main) {
         try {
             logger.i(TAG, "play() called for video: ${video.id}")
+            _state.value.currentVideo?.let { prev ->
+                if (prev.id != video.id) {
+                    val prevPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    if (prevPos > 0L) positionCache[prev.id] = prevPos
+                }
+            }
+            if (startPositionMs != null) {
+                positionCache[video.id] = startPositionMs.coerceAtLeast(0L)
+            }
             seekPreviewLoader.releaseRetriever()
             val settings = settingsRepository.userSettings.first()
             currentSettings = settings
@@ -351,6 +380,7 @@ class PlayerManager @Inject constructor(
             pausedByHeadset = false
             audioTrackInitializedForSession = false
             userSelectedAudioTrackForSession = null
+            chapterRefreshVideoId = null
             applyTrackSelectionPreferences(settings)
             exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
                 .clearOverridesOfType(C.TRACK_TYPE_TEXT)
@@ -362,22 +392,20 @@ class PlayerManager @Inject constructor(
                 val sDef = async(dispatchers.io) { runCatching { subtitlePreferenceDao.getPreferences(video.id) }.getOrNull() }
                 val eDef = async(dispatchers.io) { runCatching { equalizerPreferenceDao.getPreferences(video.id) }.getOrNull() }
                 val cDef = async(dispatchers.io) { runCatching { videoChapterCacheDao.getCached(video.id) }.getOrNull() }
+                val uDef = async(dispatchers.io) { runCatching { playbackRepository.clearContinueWatchingDismissal(video.id) } }
+                uDef.await()
                 Tuple4(pDef.await(), sDef.await(), eDef.await(), cDef.await())
             }
 
             savedAudioPreferenceForVideo = savedPlayback?.selectedAudioTrackId
-            val rawPos = if (!settings.autoResume) {
-                0L
-            } else {
-                startPositionMs ?: savedPlayback?.currentPositionMs ?: 0L
-            }
-
-            val duration = video.durationMs
-            val isCompleted = duration > 0 && (
-                rawPos < 3_000L ||
-                com.excavplayer.domain.policy.PlaybackThresholdPolicy.isCompleted(rawPos, duration)
+            val resumePos = resolveEffectiveResumePosition(
+                video = video,
+                explicitStartPositionMs = startPositionMs,
+                dbPositionMs = savedPlayback?.currentPositionMs,
+                autoResume = settings.autoResume
             )
-            val resumePos = if (isCompleted) 0L else rawPos
+            positionCache[video.id] = resumePos
+            val duration = video.durationMs
 
             val initialDelay = savedSubPref?.subtitleDelayMs ?: 0L
 
@@ -401,20 +429,11 @@ class PlayerManager @Inject constructor(
                 }
 
                 if (exists && subUri != null) {
-                    val cleanName = resolveSubtitleDisplayName(subUri)
-                    val ext = cleanName.substringAfterLast('.', "").lowercase()
-                    val mimeType = when (ext) {
-                        "srt" -> androidx.media3.common.MimeTypes.APPLICATION_SUBRIP
-                        "vtt" -> androidx.media3.common.MimeTypes.TEXT_VTT
-                        "ssa", "ass" -> androidx.media3.common.MimeTypes.TEXT_SSA
-                        "ttml", "xml" -> androidx.media3.common.MimeTypes.APPLICATION_TTML
-                        else -> androidx.media3.common.MimeTypes.APPLICATION_SUBRIP
-                    }
-                    val label = if (cleanName.isNotBlank()) cleanName.substringBeforeLast('.') else "External Subtitle"
+                    val resolved = SubtitleUriResolver.resolve(context, subUri)
                     val subConfig = MediaItem.SubtitleConfiguration.Builder(subUri)
                         .setId(EXTERNAL_SUB_TRACK_ID)
-                        .setMimeType(mimeType)
-                        .setLabel(label)
+                        .setMimeType(resolved.mimeType)
+                        .setLabel(resolved.label)
                         .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
                         .build()
                     activeExternalSubtitles.add(subConfig)
@@ -479,10 +498,14 @@ class PlayerManager @Inject constructor(
                     )
                 )
             }
-            // The position flow is shared between videos; clear it the moment the
-            // new video becomes current so no consumer reads the previous video's
-            // end-of-file numbers in the gap before the ticker fires again.
-            _playbackPosition.value = PlaybackPosition(videoId = video.id)
+            // Seed the position flow immediately with the resolved resume position so
+            // consumers (including Skip Intro pill) do not evaluate 0ms before ExoPlayer binds.
+            _playbackPosition.value = PlaybackPosition(
+                currentPositionMs = resumePos,
+                durationMs = duration.coerceAtLeast(0L),
+                bufferedPositionMs = resumePos,
+                videoId = video.id
+            )
 
             val currentVol = _state.value.playback.volume.coerceIn(0f, 2.0f)
             if (currentVol <= 1.0f) {
@@ -493,46 +516,16 @@ class PlayerManager @Inject constructor(
             applyLoudnessEnhancer(currentVol)
 
             exoPlayer.setPlaybackParameters(PlaybackParameters(settings.defaultPlaybackSpeed))
-            exoPlayer.setMediaItem(mediaItem)
+            exoPlayer.setMediaItem(mediaItem, resumePos)
             exoPlayer.prepare()
             applyTrackSelectionPreferences(settings)
             applyAudioEffects(initialEqState)
-            if (resumePos > 0) {
-                exoPlayer.seekTo(resumePos)
-            }
             exoPlayer.play()
 
             // Asynchronously extract container-level chapters only if cache missed or file modified
             val initialDur = video.durationMs.takeIf { it > 0 } ?: exoPlayer.duration.takeIf { it > 0 }
             if (cachedChapters == null) {
-                playerScope.launch(dispatchers.io) {
-                    try {
-                        val containerChapters = chapterExtractor.extractFromUri(video.uri, initialDur)
-                        val activeDur = _playbackPosition.value.durationMs.takeIf { it > 0 } ?: initialDur
-                        val normalized = if (containerChapters.isNotEmpty() && _state.value.currentVideo?.id == video.id) {
-                            var resultChapters = chapterExtractor.filterSkipSegments(containerChapters)
-                            _state.update { current ->
-                                if (current.currentVideo?.id == video.id) {
-                                    val combined = chapterExtractor.filterSkipSegments(
-                                        chapterExtractor.sanitizeAndNormalize(
-                                            rawChapters = (current.chapters + containerChapters).map {
-                                                RawChapter(it.id, it.title, it.startTimeMs, it.endTimeMs)
-                                            },
-                                            videoDurationMs = activeDur
-                                        )
-                                    )
-                                    resultChapters = combined
-                                    current.copy(chapters = combined)
-                                } else current
-                            }
-                            resultChapters
-                        } else emptyList()
-
-                        persistChapterCache(video, activeDur ?: 0L, normalized)
-                    } catch (e: Throwable) {
-                        logger.w(TAG, "Failed extracting container chapters: ${e.message}")
-                    }
-                }
+                extractAndPersistContainerChapters(video, initialDur)
             }
 
             // Pre-warm coarse timeline seek previews on low priority after startup decode settles
@@ -668,6 +661,9 @@ class PlayerManager @Inject constructor(
         exoPlayer.pause()
         persistenceManager.stopPeriodicSave()
         val livePlayback = getLivePlaybackState()
+        _state.value.currentVideo?.id?.let { id ->
+            positionCache[id] = livePlayback.currentPositionMs.coerceAtLeast(0L)
+        }
         playerScope.launch {
             persistenceManager.saveImmediate(livePlayback, _state.value.currentVideo)
         }
@@ -707,6 +703,9 @@ class PlayerManager @Inject constructor(
             exoPlayer.prepare()
         }
         exoPlayer.seekTo(target)
+        _state.value.currentVideo?.id?.let { id ->
+            positionCache[id] = target
+        }
         _playbackPosition.value = _playbackPosition.value.copy(currentPositionMs = target, durationMs = dur)
         if (dur > 0L && target < dur - 500L && _state.value.playback.playbackStatus == PlaybackStatus.ENDED) {
             _state.update {
@@ -1203,9 +1202,12 @@ class PlayerManager @Inject constructor(
         hasSavedExternalSubtitleForSession = true
         userSelectedSubtitleTrackForSession = EXTERNAL_SUB_TRACK_ID
 
-        val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.parse(uri))
+        val parsedUri = Uri.parse(uri)
+        val normalizedMime = SubtitleUriResolver.normalizeSubtitleMime(mimeType)
+            ?: SubtitleUriResolver.resolve(context, parsedUri).mimeType
+        val subConfig = MediaItem.SubtitleConfiguration.Builder(parsedUri)
             .setId(EXTERNAL_SUB_TRACK_ID)
-            .setMimeType(mimeType)
+            .setMimeType(normalizedMime)
             .setLabel(label)
             .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
             .build()
@@ -1270,6 +1272,9 @@ class PlayerManager @Inject constructor(
         releaseBassBoost()
         val livePlayback = getLivePlaybackState()
         val currentVid = _state.value.currentVideo
+        if (currentVid != null) {
+            positionCache[currentVid.id] = livePlayback.currentPositionMs.coerceAtLeast(0L)
+        }
         playerScope.launch {
             persistenceManager.saveImmediate(livePlayback, currentVid)
         }
@@ -1289,10 +1294,23 @@ class PlayerManager @Inject constructor(
      * point so UI callbacks don't need a coroutine or a command envelope.
      */
     override fun playNow(video: Video, startPositionMs: Long?) {
-        // Claim the position flow for the new video on the caller's thread, before
-        // the async start gets anywhere near loading it. Otherwise the UI can read
-        // the previous video's end-of-file numbers and flash the up-next pill.
-        _playbackPosition.value = PlaybackPosition(videoId = video.id)
+        // Seed the position flow synchronously with the cached/saved resume position
+        // before async media prep begins, preventing 0ms reads and Skip Intro flicker.
+        val initialResumeMs = resolveEffectiveResumePosition(
+            video = video,
+            explicitStartPositionMs = startPositionMs,
+            dbPositionMs = null,
+            autoResume = currentSettings.autoResume
+        )
+        if (startPositionMs != null) {
+            positionCache[video.id] = initialResumeMs
+        }
+        _playbackPosition.value = PlaybackPosition(
+            currentPositionMs = initialResumeMs,
+            durationMs = video.durationMs.coerceAtLeast(0L),
+            bufferedPositionMs = initialResumeMs,
+            videoId = video.id
+        )
         playerScope.launch {
             try {
                 play(video, startPositionMs)
@@ -1340,6 +1358,7 @@ class PlayerManager @Inject constructor(
                 applyDisplayRefreshRateOptimization(currentSettings.matchDisplayRefreshRate)
 
                 val readyDur = exoPlayer.duration.takeIf { it > 0 }
+                val readyVideo = _state.value.currentVideo
                 if (readyDur != null) {
                     _state.update { current ->
                         val updatedVideo = current.currentVideo?.let { vid ->
@@ -1360,6 +1379,11 @@ class PlayerManager @Inject constructor(
                         }.filter { it.startTimeMs < readyDur && it.endTimeMs > it.startTimeMs }
                         current.copy(chapters = resolved)
                     }
+                } else if (readyDur != null && readyVideo != null && readyVideo.durationMs <= 0L &&
+                    _state.value.chapters.isEmpty() && chapterRefreshVideoId != readyVideo.id
+                ) {
+                    chapterRefreshVideoId = readyVideo.id
+                    extractAndPersistContainerChapters(readyVideo.copy(durationMs = readyDur), readyDur)
                 }
             }
 
@@ -1694,37 +1718,14 @@ class PlayerManager @Inject constructor(
         }
     }
 
-    private fun resolveSubtitleDisplayName(subUri: Uri): String {
-        if (subUri.scheme == "content") {
-            runCatching {
-                context.contentResolver.query(
-                    subUri,
-                    arrayOf(OpenableColumns.DISPLAY_NAME),
-                    null,
-                    null,
-                    null
-                )?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (idx >= 0) {
-                            val name = cursor.getString(idx)
-                            if (!name.isNullOrBlank()) return name
-                        }
-                    }
-                }
-            }
-        }
-        return subUri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':').orEmpty()
-    }
-
     private fun decodeCachedChaptersIfFresh(
         row: VideoChapterCacheEntity?,
         video: Video
     ): List<MediaChapter>? {
         if (row == null || video.dateModifiedSeconds <= 0L) return null
         if (row.dateModifiedSeconds != video.dateModifiedSeconds) return null
-        if (!row.chaptersJson.startsWith("v2:")) return null
-        val jsonPayload = row.chaptersJson.removePrefix("v2:")
+        if (!row.chaptersJson.startsWith("v3:")) return null
+        val jsonPayload = row.chaptersJson.removePrefix("v3:")
         return runCatching {
             chapterExtractor.filterSkipSegments(
                 ChapterCacheJson.decodeFromString<List<CachedChapterDto>>(jsonPayload).map { dto ->
@@ -1746,6 +1747,67 @@ class PlayerManager @Inject constructor(
         }.getOrNull()
     }
 
+    private fun resolveEffectiveResumePosition(
+        video: Video,
+        explicitStartPositionMs: Long?,
+        dbPositionMs: Long?,
+        autoResume: Boolean
+    ): Long {
+        if (explicitStartPositionMs != null) {
+            return if (autoResume) explicitStartPositionMs.coerceAtLeast(0L) else 0L
+        }
+        if (!autoResume) return 0L
+
+        val rawPos = positionCache[video.id]
+            ?: dbPositionMs
+            ?: video.resumePositionMs
+            ?: 0L
+        val duration = video.durationMs
+        val isCompleted = duration > 0L && (
+            rawPos < 3_000L ||
+                com.excavplayer.domain.policy.PlaybackThresholdPolicy.isCompleted(rawPos, duration)
+            )
+        return if (isCompleted) 0L else rawPos.coerceAtLeast(0L)
+    }
+
+    private fun extractAndPersistContainerChapters(video: Video, initialDur: Long?) {
+        playerScope.launch(dispatchers.io) {
+            try {
+                val containerChapters = chapterExtractor.extractFromUri(video.uri, initialDur)
+                val activeDur = initialDur ?: _playbackPosition.value.durationMs.takeIf { it > 0 }
+                val normalized = if (containerChapters.isNotEmpty() && _state.value.currentVideo?.id == video.id) {
+                    var resultChapters = chapterExtractor.filterSkipSegments(containerChapters)
+                    _state.update { current ->
+                        if (current.currentVideo?.id == video.id) {
+                            val resolvedDur = activeDur ?: current.currentVideo.durationMs.takeIf { it > 0 }
+                            val combined = if (current.chapters.isEmpty() && resolvedDur == null) {
+                                chapterExtractor.filterSkipSegments(containerChapters)
+                            } else {
+                                chapterExtractor.filterSkipSegments(
+                                    chapterExtractor.sanitizeAndNormalize(
+                                        rawChapters = (current.chapters + containerChapters).map {
+                                            RawChapter(it.id, it.title, it.startTimeMs, it.endTimeMs)
+                                        },
+                                        videoDurationMs = resolvedDur
+                                    )
+                                )
+                            }
+                            resultChapters = combined
+                            current.copy(chapters = combined)
+                        } else current
+                    }
+                    resultChapters
+                } else emptyList()
+
+                if ((activeDur != null && activeDur > 0L) || normalized.isNotEmpty()) {
+                    persistChapterCache(video, activeDur ?: 0L, normalized)
+                }
+            } catch (e: Throwable) {
+                logger.w(TAG, "Failed extracting container chapters: ${e.message}")
+            }
+        }
+    }
+
     private suspend fun persistChapterCache(
         video: Video,
         durationMs: Long,
@@ -1753,7 +1815,7 @@ class PlayerManager @Inject constructor(
     ) {
         if (video.dateModifiedSeconds <= 0L) return
         runCatching {
-            val encoded = "v2:" + ChapterCacheJson.encodeToString(
+            val encoded = "v3:" + ChapterCacheJson.encodeToString(
                 chapters.map { ch ->
                     CachedChapterDto(
                         id = ch.id,

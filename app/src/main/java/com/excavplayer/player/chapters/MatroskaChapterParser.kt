@@ -36,8 +36,10 @@ internal object MatroskaChapterParser {
     private const val ID_CLUSTER_TIMECODE = 0xE7L
 
     private const val MAX_TEXT_BYTES = 64 * 1024
-    private const val MAX_SEGMENT_SCAN_ELEMENTS = 4096
+    private const val MAX_SEGMENT_SCAN_ELEMENTS = 65_536
     private const val MAX_CLUSTER_INDEX_ENTRIES = 20_000
+    private const val TAIL_SCAN_WINDOW_BYTES = 4L * 1024L * 1024L
+    private const val TAIL_SCAN_CHUNK_BYTES = 512 * 1024
 
     data class ClusterSeekIndex(
         val timesUs: LongArray,
@@ -53,7 +55,9 @@ internal object MatroskaChapterParser {
         return id == ID_EBML_HEADER || id == ID_SEGMENT
     }
 
-    fun parse(source: SeekableSource): List<RawChapter> {
+    fun parse(source: SeekableSource): List<RawChapter> = parseWithDuration(source).first
+
+    fun parseWithDuration(source: SeekableSource): Pair<List<RawChapter>, Long?> {
         source.position = 0L
         var segmentDataStart = -1L
         var segmentEnd = source.size
@@ -75,15 +79,23 @@ internal object MatroskaChapterParser {
             source.position = nextPos
         }
 
-        if (segmentDataStart < 0L) return emptyList()
+        if (segmentDataStart < 0L) return emptyList<RawChapter>() to null
         source.position = segmentDataStart
 
         val chapterOffsets = mutableListOf<Long>()
         val extraSeekHeads = mutableListOf<Long>()
+        val visitedSeekHeads = hashSetOf<Long>()
+        var timecodeScaleNs = 1_000_000L
+        var rawDurationTicks = -1.0
         var fallbackChapters: List<RawChapter> = emptyList()
         var scanCount = 0
 
-        // Pass 1: inspect Segment children (SeekHead + early Chapters), skipping big payloads (Cluster/Cues/Tracks)
+        fun computeDurationMs(): Long? {
+            if (rawDurationTicks <= 0.0) return null
+            return ((rawDurationTicks * timecodeScaleNs) / 1_000_000.0).toLong().takeIf { it > 0L }
+        }
+
+        // Pass 1: inspect Segment children (SeekHead + Info + early Chapters)
         while (source.position < segmentEnd && scanCount++ < MAX_SEGMENT_SCAN_ELEMENTS) {
             val id = readElementId(source) ?: break
             val elemSize = readElementSize(source) ?: break
@@ -95,9 +107,39 @@ internal object MatroskaChapterParser {
                     parseSeekHead(source, elemEnd, segmentDataStart, chapterOffsets, extraSeekHeads)
                     source.position = elemEnd
                 }
+                ID_INFO -> {
+                    val (scale, dur) = parseInfoElement(source, elemEnd)
+                    if (scale != null) timecodeScaleNs = scale
+                    if (dur != null) rawDurationTicks = dur
+                    source.position = elemEnd
+                }
                 ID_CHAPTERS -> {
                     fallbackChapters = parseChaptersElement(source, elemEnd)
-                    if (fallbackChapters.isNotEmpty()) return fallbackChapters
+                    if (fallbackChapters.isNotEmpty() && rawDurationTicks > 0.0) {
+                        return fallbackChapters to computeDurationMs()
+                    }
+                    source.position = elemEnd
+                }
+                ID_CLUSTER -> {
+                    if (fallbackChapters.isNotEmpty()) {
+                        return fallbackChapters to computeDurationMs()
+                    }
+                    // When leading SeekHead already points to Chapters or chained SeekHeads, jump O(1)
+                    // before scanning through thousands of media Clusters.
+                    if (chapterOffsets.isNotEmpty() || extraSeekHeads.isNotEmpty()) {
+                        val seekHeadChapters = resolveSeekHeadChapters(
+                            source = source,
+                            segmentDataStart = segmentDataStart,
+                            segmentEnd = segmentEnd,
+                            chapterOffsets = chapterOffsets,
+                            extraSeekHeads = extraSeekHeads,
+                            visitedSeekHeads = visitedSeekHeads
+                        )
+                        if (seekHeadChapters.isNotEmpty()) {
+                            return seekHeadChapters to computeDurationMs()
+                        }
+                    }
+                    if (elemSize < 0) break
                     source.position = elemEnd
                 }
                 else -> {
@@ -110,8 +152,35 @@ internal object MatroskaChapterParser {
             }
         }
 
-        // Follow up to 4 chained SeekHeads if initial SeekHead pointed to a trailing SeekHead
-        val visitedSeekHeads = hashSetOf<Long>()
+        val durationMs = computeDurationMs()
+        val seekHeadChapters = resolveSeekHeadChapters(
+            source = source,
+            segmentDataStart = segmentDataStart,
+            segmentEnd = segmentEnd,
+            chapterOffsets = chapterOffsets,
+            extraSeekHeads = extraSeekHeads,
+            visitedSeekHeads = visitedSeekHeads
+        )
+        if (seekHeadChapters.isNotEmpty()) return seekHeadChapters to durationMs
+
+        // Pass 3: tail scan of last 4 MB in bounded 512 KB chunks for trailing Chapters
+        if (fallbackChapters.isEmpty() && segmentEnd > segmentDataStart) {
+            val tailChapters = scanTrailingChapters(source, segmentDataStart, segmentEnd)
+            if (tailChapters.isNotEmpty()) return tailChapters to durationMs
+        }
+
+        return fallbackChapters to durationMs
+    }
+
+    private fun resolveSeekHeadChapters(
+        source: SeekableSource,
+        segmentDataStart: Long,
+        segmentEnd: Long,
+        chapterOffsets: MutableList<Long>,
+        extraSeekHeads: MutableList<Long>,
+        visitedSeekHeads: MutableSet<Long>
+    ): List<RawChapter> {
+        // Follow up to 4 unvisited chained SeekHeads if initial SeekHead pointed to a trailing SeekHead
         for (shOffset in extraSeekHeads.distinct().take(4)) {
             if (!visitedSeekHeads.add(shOffset) || shOffset < segmentDataStart || shOffset >= segmentEnd) continue
             source.position = shOffset
@@ -123,7 +192,7 @@ internal object MatroskaChapterParser {
             }
         }
 
-        // Pass 2: follow any SeekHead pointers to Chapters (common when Chapters are written at EOF)
+        // Follow SeekHead pointers to Chapters (common when Chapters are written at EOF)
         for (offset in chapterOffsets.distinct()) {
             if (offset < segmentDataStart || offset >= segmentEnd) continue
             source.position = offset
@@ -135,14 +204,7 @@ internal object MatroskaChapterParser {
                 if (chapters.isNotEmpty()) return chapters
             }
         }
-
-        // Pass 3: tail scan of last 512 KB for MKVs with unknown-size clusters or missing trailing SeekHead entry
-        if (fallbackChapters.isEmpty() && segmentEnd > segmentDataStart) {
-            val tailChapters = scanTrailingChapters(source, segmentDataStart, segmentEnd)
-            if (tailChapters.isNotEmpty()) return tailChapters
-        }
-
-        return fallbackChapters
+        return emptyList()
     }
 
     private fun scanTrailingChapters(
@@ -150,30 +212,55 @@ internal object MatroskaChapterParser {
         segmentDataStart: Long,
         segmentEnd: Long
     ): List<RawChapter> {
-        val scanWindow = 512L * 1024L
-        val scanStart = maxOf(segmentDataStart, segmentEnd - scanWindow)
-        val scanLen = (segmentEnd - scanStart).toInt()
-        if (scanLen < 16) return emptyList()
+        val windowStart = maxOf(segmentDataStart, segmentEnd - TAIL_SCAN_WINDOW_BYTES)
+        if (segmentEnd - windowStart < 16L) return emptyList()
 
-        source.position = scanStart
-        val buf = source.readFully(scanLen) ?: return emptyList()
+        val overlap = 16L
+        var chunkEnd = segmentEnd
+        while (chunkEnd > windowStart) {
+            val chunkStart = maxOf(windowStart, chunkEnd - TAIL_SCAN_CHUNK_BYTES)
+            val scanLen = (chunkEnd - chunkStart).toInt()
+            if (scanLen < 8) break
 
-        // Match 4-byte EBML Chapters element ID: 0x10 0x43 0xA7 0x70
-        for (i in 0..(buf.size - 8)) {
-            if (buf[i] == 0x10.toByte() &&
-                buf[i + 1] == 0x43.toByte() &&
-                buf[i + 2] == 0xA7.toByte() &&
-                buf[i + 3] == 0x70.toByte()
-            ) {
-                val candidatePos = scanStart + i + 4L
-                source.position = candidatePos
-                val elemSize = readElementSize(source) ?: continue
-                if (elemSize <= 0L || source.position + elemSize > segmentEnd) continue
-                val parsed = runCatching { parseChaptersElement(source, source.position + elemSize) }.getOrNull()
-                if (!parsed.isNullOrEmpty()) return parsed
+            source.position = chunkStart
+            val buf = source.readFully(scanLen) ?: break
+
+            // Match 4-byte EBML Chapters element ID: 0x10 0x43 0xA7 0x70
+            for (i in 0..(buf.size - 8)) {
+                if (buf[i] == 0x10.toByte() &&
+                    buf[i + 1] == 0x43.toByte() &&
+                    buf[i + 2] == 0xA7.toByte() &&
+                    buf[i + 3] == 0x70.toByte()
+                ) {
+                    val candidatePos = chunkStart + i + 4L
+                    source.position = candidatePos
+                    val elemSize = readElementSize(source) ?: continue
+                    if (elemSize <= 0L || source.position + elemSize > segmentEnd) continue
+                    val parsed = runCatching { parseChaptersElement(source, source.position + elemSize) }.getOrNull()
+                    if (!parsed.isNullOrEmpty()) return parsed
+                }
             }
+            if (chunkStart <= windowStart) break
+            chunkEnd = minOf(chunkStart + overlap, chunkEnd - 1L)
         }
         return emptyList()
+    }
+
+    private fun parseInfoElement(source: SeekableSource, elemEnd: Long): Pair<Long?, Double?> {
+        var timecodeScaleNs: Long? = null
+        var rawDurationTicks: Double? = null
+        while (source.position < elemEnd) {
+            val subId = readElementId(source) ?: break
+            val subSize = readElementSize(source) ?: break
+            val subDataStart = source.position
+            if (subSize < 0 || subDataStart + subSize > elemEnd) break
+            when (subId) {
+                ID_TIMECODE_SCALE -> timecodeScaleNs = (readUint(source, subSize) ?: 1_000_000L).coerceAtLeast(1L)
+                ID_DURATION -> rawDurationTicks = readFloat(source, subSize) ?: rawDurationTicks
+            }
+            source.position = subDataStart + subSize
+        }
+        return timecodeScaleNs to rawDurationTicks
     }
 
     private fun parseSeekHead(
@@ -436,17 +523,9 @@ internal object MatroskaChapterParser {
 
             when (id) {
                 ID_INFO -> {
-                    while (source.position < elemEnd) {
-                        val subId = readElementId(source) ?: break
-                        val subSize = readElementSize(source) ?: break
-                        val subDataStart = source.position
-                        if (subSize < 0 || subDataStart + subSize > elemEnd) break
-                        when (subId) {
-                            ID_TIMECODE_SCALE -> timecodeScaleNs = (readUint(source, subSize) ?: 1_000_000L).coerceAtLeast(1L)
-                            ID_DURATION -> rawDurationTicks = readFloat(source, subSize) ?: rawDurationTicks
-                        }
-                        source.position = subDataStart + subSize
-                    }
+                    val (scale, dur) = parseInfoElement(source, elemEnd)
+                    if (scale != null) timecodeScaleNs = scale
+                    if (dur != null) rawDurationTicks = dur
                     source.position = elemEnd
                 }
                 ID_CLUSTER -> {

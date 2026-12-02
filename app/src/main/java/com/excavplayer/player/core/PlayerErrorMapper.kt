@@ -54,6 +54,22 @@ object PlayerErrorMapper {
                     cause = error
                 )
             }
+            PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK -> {
+                val rootMsg = error.cause?.message.orEmpty()
+                if (rootMsg.contains("Legacy decoding", ignoreCase = true) ||
+                    rootMsg.contains("subtitle", ignoreCase = true)
+                ) {
+                    PlaybackError.MalformedSubtitleError(
+                        message = "This video contains an unsupported subtitle format.",
+                        cause = error
+                    )
+                } else {
+                    PlaybackError.UnknownError(
+                        message = rootMsg.takeIf { it.isNotBlank() } ?: "Unexpected playback runtime error",
+                        cause = error
+                    )
+                }
+            }
             PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
             PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE -> {
                 PlaybackError.SourceError(

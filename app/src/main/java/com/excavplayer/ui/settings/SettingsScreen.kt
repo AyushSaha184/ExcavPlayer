@@ -10,11 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import com.excavplayer.ui.components.GlassmorphicBackButton
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -87,7 +83,7 @@ fun SettingsScreen(
             SettingsSectionHeader(title = "Playback")
             SettingsCardContainer {
                 SettingsSwitchRow(
-                    icon = SfIcons.Playback,
+                    icon = SfIcons.AutoResume,
                     title = "Auto Resume",
                     subtitle = "Automatically resume from last position",
                     checked = settings.autoResume,
@@ -95,7 +91,7 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsSwitchRow(
-                    icon = SfIcons.Play,
+                    icon = SfIcons.AutoplayNext,
                     title = "Autoplay Next Video",
                     subtitle = "Automatically play next video in queue",
                     checked = settings.autoplayNextVideo,
@@ -103,7 +99,7 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsSwitchRow(
-                    icon = SfIcons.Display,
+                    icon = SfIcons.ScreenLockPause,
                     title = "Pause when Screen Turns Off",
                     subtitle = "Automatically stop playback when device screen locks",
                     checked = settings.stopOnScreenOff,
@@ -111,14 +107,14 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsNavRow(
-                    icon = SfIcons.Performance,
+                    icon = SfIcons.HardwareAccel,
                     title = "Hardware Acceleration",
                     subtitle = settings.hardwareAccelerationMode,
                     onClick = { activeDialog = SettingDialog.HARDWARE_ACCELERATION }
                 )
                 SettingsDivider()
                 SettingsSwitchRow(
-                    icon = SfIcons.Repeat,
+                    icon = SfIcons.RefreshRate,
                     title = "Match Display Refresh Rate",
                     subtitle = null,
                     checked = settings.matchDisplayRefreshRate,
@@ -159,14 +155,14 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsNavRow(
-                    icon = SfIcons.Display,
+                    icon = SfIcons.MediaFit,
                     title = "Default Media Fit",
                     subtitle = settings.defaultMediaFit,
                     onClick = { activeDialog = SettingDialog.MEDIA_FIT }
                 )
                 SettingsDivider()
                 SettingsSwitchRow(
-                    icon = SfIcons.Home,
+                    icon = SfIcons.ContinueWatching,
                     title = "Continue Watching",
                     subtitle = "Show in-progress videos on home screen",
                     checked = settings.continueWatchingEnabled,
@@ -203,7 +199,7 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsNavRow(
-                    icon = SfIcons.Volume,
+                    icon = SfIcons.AudioTrack,
                     title = "Default Audio Track",
                     subtitle = settings.preferredAudioLanguage ?: "English",
                     onClick = { activeDialog = SettingDialog.AUDIO_LANG }
@@ -216,7 +212,7 @@ fun SettingsScreen(
             SettingsSectionHeader(title = "Gestures")
             SettingsCardContainer {
                 SettingsSwitchRow(
-                    icon = SfIcons.Brightness,
+                    icon = SfIcons.BrightnessGesture,
                     title = "Brightness Gesture",
                     subtitle = "Swipe left side of screen",
                     checked = settings.brightnessGestureEnabled,
@@ -232,7 +228,7 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsNavRow(
-                    icon = SfIcons.Speed,
+                    icon = SfIcons.Gestures,
                     title = "Double-tap skip",
                     subtitle = when (settings.doubleTapSeekSeconds) {
                         5 -> "5 seconds"
@@ -246,7 +242,7 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsNavRow(
-                    icon = Icons.Default.FastForward,
+                    icon = SfIcons.FastForward,
                     title = "Hold to fast forward",
                     subtitle = if (settings.holdToFastForwardSpeed == 0) "Off" else "${settings.holdToFastForwardSpeed}x",
                     onClick = { activeDialog = SettingDialog.HOLD_TO_FAST_FORWARD }
@@ -270,7 +266,7 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsSwitchRow(
-                    icon = Icons.Default.BlurOff,
+                    icon = SfIcons.BlurOff,
                     title = "Remove dynamic blur",
                     subtitle = "Remove all type of blurs (For low-end devices)",
                     checked = settings.removeDynamicBlur && !isLiquidGlassActive,
@@ -279,7 +275,7 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsSwitchRow(
-                    icon = Icons.Default.MotionPhotosOff,
+                    icon = SfIcons.AnimationsOff,
                     title = "Remove all animations",
                     subtitle = "Removes all the animations from the app",
                     checked = settings.removeAllAnimations,
@@ -294,7 +290,7 @@ fun SettingsScreen(
             SettingsSectionHeader(title = "System & Updates")
             SettingsCardContainer {
                 SettingsSwitchRow(
-                    icon = SfIcons.Refresh,
+                    icon = SfIcons.Rescan,
                     title = "Auto Rescan on Startup",
                     subtitle = "Scan folders for new media on app launch",
                     checked = settings.autoRescanOnLaunch,
@@ -302,14 +298,14 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsNavRow(
-                    icon = SfIcons.AutoAwesome,
+                    icon = SfIcons.UpdateCheck,
                     title = "Check for Updates",
                     subtitle = "Current version: v${com.excavplayer.BuildConfig.VERSION_NAME}",
                     onClick = { vm.checkForUpdates(isManualCheck = true) }
                 )
                 SettingsDivider()
                 SettingsNavRow(
-                    icon = SfIcons.Advanced,
+                    icon = SfIcons.SourceCode,
                     title = "GitHub Repository",
                     subtitle = "View source code & issues",
                     onClick = {
@@ -319,7 +315,7 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsNavRow(
-                    icon = SfIcons.Info,
+                    icon = SfIcons.Changelog,
                     title = "Releases & Changelog",
                     subtitle = "View version history & download APKs",
                     onClick = {
@@ -559,6 +555,57 @@ private fun SettingsDivider() {
 }
 
 @Composable
+private fun SettingsRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String? = null,
+    enabled: Boolean = true,
+    rowModifier: Modifier,
+    trailing: @Composable () -> Unit
+) {
+    Row(
+        modifier = rowModifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (enabled) Color.White else ExcavPalette.TextMuted.copy(alpha = 0.4f),
+                    modifier = Modifier.size(28.8.dp)
+                )
+                Spacer(Modifier.width(14.dp))
+                Text(
+                    text = title,
+                    color = if (enabled) ExcavPalette.Text else ExcavPalette.TextMuted,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 15.sp
+                    )
+                )
+            }
+            if (subtitle != null) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    color = ExcavPalette.TextMuted,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
+                    modifier = Modifier.padding(start = 42.8.dp)
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        trailing()
+    }
+}
+
+@Composable
 private fun SettingsSwitchRow(
     icon: ImageVector,
     title: String,
@@ -567,49 +614,24 @@ private fun SettingsSwitchRow(
     enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(
-                enabled = enabled,
-                role = Role.Switch,
-                onClick = { onCheckedChange(!checked) }
-            )
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (enabled) Color.White else ExcavPalette.TextMuted.copy(alpha = 0.4f),
-            modifier = Modifier.size(28.8.dp)
-        )
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = title,
-                color = if (enabled) ExcavPalette.Text else ExcavPalette.TextMuted,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 15.sp
-                )
-            )
-            if (subtitle != null) {
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    color = ExcavPalette.TextMuted,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp)
-                )
-            }
-        }
-        Spacer(Modifier.width(8.dp))
-        IosSwitch(
-            checked = checked,
+    SettingsRow(
+        icon = icon,
+        title = title,
+        subtitle = subtitle,
+        enabled = enabled,
+        rowModifier = Modifier.clickable(
             enabled = enabled,
-            onCheckedChange = null
-        )
-    }
+            role = Role.Switch,
+            onClick = { onCheckedChange(!checked) }
+        ),
+        trailing = {
+            IosSwitch(
+                checked = checked,
+                enabled = enabled,
+                onCheckedChange = null
+            )
+        }
+    )
 }
 
 @Composable
@@ -619,46 +641,21 @@ private fun SettingsNavRow(
     subtitle: String? = null,
     onClick: () -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = Color.White,
-            modifier = Modifier.size(28.8.dp)
-        )
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = title,
-                color = ExcavPalette.Text,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 15.sp
-                )
+    SettingsRow(
+        icon = icon,
+        title = title,
+        subtitle = subtitle,
+        enabled = true,
+        rowModifier = Modifier.clickable(onClick = onClick),
+        trailing = {
+            Icon(
+                imageVector = SfIcons.ChevronRight,
+                contentDescription = null,
+                tint = ExcavPalette.TextMuted,
+                modifier = Modifier.size(16.dp)
             )
-            if (subtitle != null) {
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    color = ExcavPalette.TextMuted,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp)
-                )
-            }
         }
-        Spacer(Modifier.width(8.dp))
-        Icon(
-            imageVector = SfIcons.ChevronRight,
-            contentDescription = null,
-            tint = ExcavPalette.TextMuted,
-            modifier = Modifier.size(16.dp)
-        )
-    }
+    )
 }
 
 @Composable

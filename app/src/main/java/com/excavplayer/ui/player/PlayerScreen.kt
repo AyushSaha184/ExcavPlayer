@@ -115,6 +115,7 @@ import com.excavplayer.player.policy.ScrubMath
 import androidx.compose.ui.graphics.asImageBitmap
 import com.excavplayer.ui.ExcavViewModel
 import com.excavplayer.ui.components.*
+import com.excavplayer.ui.icons.SfIcons
 import com.excavplayer.ui.theme.ExcavPalette
 import com.excavplayer.ui.theme.ExcavShapes
 import com.excavplayer.ui.theme.ExcavEaseOut
@@ -967,9 +968,15 @@ fun PlayerScreen(
             else -> 24.dp
         }
 
+        var dismissedOutroIds by remember(state.currentVideo?.id) { mutableStateOf<Set<String>>(emptySet()) }
+
         FloatingSkipChapterPill(
             chapters = state.chapters,
             playbackPositionFlow = vm.player.playbackPosition,
+            currentVideoId = state.currentVideo?.id,
+            dismissedOutroIds = dismissedOutroIds,
+            onOutroDismissed = { outroId -> dismissedOutroIds = dismissedOutroIds + outroId },
+            onOutroReset = { outroId -> dismissedOutroIds = dismissedOutroIds - outroId },
             isCompact = isCompact || isVeryCompact,
             onSeekTo = { vm.player.seekTo(it) },
             modifier = Modifier
@@ -984,6 +991,7 @@ fun PlayerScreen(
             playbackStatus = state.playback.playbackStatus,
             playbackPositionFlow = vm.player.playbackPosition,
             queue = queue,
+            dismissedOutroIds = dismissedOutroIds,
             isVeryCompact = isVeryCompact,
             isCompact = isCompact,
             onPlayNext = { index -> vm.playQueueItem(index) },
@@ -994,70 +1002,101 @@ fun PlayerScreen(
 
         // Error Overlay
         state.error?.let { error ->
-            Surface(
+            Box(
                 modifier = Modifier
-                    .align(Alignment.Center)
-                    .widthIn(max = 420.dp)
-                    .padding(20.dp)
-                    .clip(ExcavShapes.Card)
-                    .border(1.dp, ExcavPalette.Error, ExcavShapes.Card),
-                color = ExcavPalette.InkElevated.copy(alpha = 0.95f),
-                shadowElevation = 16.dp
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    ),
+                contentAlignment = Alignment.Center
             ) {
                 Column(
-                    modifier = Modifier.padding(24.dp),
+                    modifier = Modifier
+                        .widthIn(max = 380.dp)
+                        .padding(horizontal = 24.dp)
+                        .playerGlass(
+                            shape = RoundedCornerShape(26.dp),
+                            fallbackBg = Color(0xF21C1C1E)
+                        )
+                        .border(0.75.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(26.dp))
+                        .padding(horizontal = 24.dp, vertical = 22.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(54.dp)
+                            .size(50.dp)
                             .clip(CircleShape)
-                            .background(ExcavPalette.ErrorContainer),
+                            .background(ExcavPalette.Error.copy(alpha = 0.14f))
+                            .border(0.75.dp, ExcavPalette.Error.copy(alpha = 0.35f), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Default.ErrorOutline,
+                            imageVector = SfIcons.Warning,
                             contentDescription = null,
                             tint = ExcavPalette.Error,
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size(24.dp)
                         )
                     }
                     Spacer(Modifier.height(14.dp))
                     Text(
                         text = "Playback Error",
                         color = ExcavPalette.Text,
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        textAlign = TextAlign.Center
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = error.message,
                         color = ExcavPalette.TextSecondary,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 13.5.sp,
+                            lineHeight = 19.sp
+                        ),
                         textAlign = TextAlign.Center,
                         maxLines = 4,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(Modifier.height(18.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Spacer(Modifier.height(20.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                         if (error.isRecoverable && state.currentVideo != null) {
-                            Button(
+                            LiquidGlassButton(
                                 onClick = {
                                     state.currentVideo?.let { vid ->
                                         vm.player.playNow(vid)
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = ExcavPalette.Blue),
-                                shape = ExcavShapes.Pill
+                                isPrimary = true,
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 11.dp)
                             ) {
-                                Text(stringResource(R.string.retry), color = ExcavPalette.Ink, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = stringResource(R.string.retry),
+                                    color = ExcavPalette.Text,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
-                        OutlinedButton(
+                        LiquidGlassButton(
                             onClick = onClose,
-                            shape = ExcavShapes.Pill,
-                            border = BorderStroke(1.dp, ExcavPalette.Line)
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 11.dp)
                         ) {
-                            Text(stringResource(R.string.cd_close), color = ExcavPalette.Text)
+                            Text(
+                                text = stringResource(R.string.close),
+                                color = ExcavPalette.Text,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium
+                            )
                         }
                     }
                 }
@@ -2933,14 +2972,19 @@ private fun SpeedSheet(
 fun FloatingSkipChapterPill(
     chapters: List<MediaChapter>,
     playbackPositionFlow: StateFlow<PlaybackPosition>,
+    currentVideoId: String? = null,
+    dismissedOutroIds: Set<String> = emptySet(),
+    onOutroDismissed: (String) -> Unit = {},
+    onOutroReset: (String) -> Unit = {},
     isCompact: Boolean = false,
     onSeekTo: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val posState by playbackPositionFlow.collectAsStateWithLifecycle()
+    val isCurrentVideo = currentVideoId == null || posState.videoId == currentVideoId
     val curPos = posState.currentPositionMs
-    val activeChapter = remember(chapters, curPos) {
-        chapters.find { chapter ->
+    val activeChapter = remember(chapters, curPos, isCurrentVideo) {
+        if (!isCurrentVideo) null else chapters.find { chapter ->
             val effectiveStart = if (chapter.type == ChapterType.OUTRO && (chapter.endTimeMs - chapter.startTimeMs) > 2_000L) {
                 chapter.startTimeMs + 2_000L
             } else {
@@ -2949,15 +2993,36 @@ fun FloatingSkipChapterPill(
             curPos >= effectiveStart && curPos < chapter.endTimeMs
         }
     }
-    val isSkippableChapter = activeChapter?.let { it.type == ChapterType.INTRO || it.type == ChapterType.OUTRO || it.type == ChapterType.RECAP } == true
+    val latestOnOutroDismissed by rememberUpdatedState(onOutroDismissed)
+    val latestOnOutroReset by rememberUpdatedState(onOutroReset)
+    val isSkippableChapter = activeChapter?.let {
+        it.type == ChapterType.INTRO || it.type == ChapterType.OUTRO || it.type == ChapterType.RECAP
+    } == true && !(activeChapter?.type == ChapterType.OUTRO && activeChapter.id in dismissedOutroIds)
     val activeChapterId = if (isSkippableChapter) activeChapter?.id else null
-    var autoHidden by remember(activeChapterId) { mutableStateOf(false) }
+    var autoHidden by remember(activeChapterId, currentVideoId) { mutableStateOf(false) }
 
-    LaunchedEffect(activeChapterId) {
-        if (activeChapterId != null) {
+    LaunchedEffect(chapters, curPos, isCurrentVideo, dismissedOutroIds) {
+        if (isCurrentVideo && dismissedOutroIds.isNotEmpty()) {
+            chapters.forEach { chapter ->
+                if (chapter.type == ChapterType.OUTRO &&
+                    chapter.id in dismissedOutroIds &&
+                    curPos < chapter.startTimeMs - 1_500L
+                ) {
+                    latestOnOutroReset(chapter.id)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(activeChapterId, currentVideoId) {
+        val currentActive = activeChapter
+        if (activeChapterId != null && currentActive != null) {
             autoHidden = false
             kotlinx.coroutines.delay(6_000L)
             autoHidden = true
+            if (currentActive.type == ChapterType.OUTRO) {
+                latestOnOutroDismissed(activeChapterId)
+            }
         } else {
             autoHidden = false
         }
@@ -2993,6 +3058,9 @@ fun FloatingSkipChapterPill(
                 modifier = Modifier
                     .playerGlass(RoundedCornerShape(32.dp))
                     .clickable {
+                        if (chapter.type == ChapterType.OUTRO) {
+                            latestOnOutroDismissed(chapter.id)
+                        }
                         onSeekTo(chapter.endTimeMs)
                     }
                     .padding(
@@ -3021,6 +3089,7 @@ fun FloatingNextEpisodePill(
     playbackStatus: PlaybackStatus,
     playbackPositionFlow: StateFlow<PlaybackPosition>,
     queue: com.excavplayer.player.queue.QueueState,
+    dismissedOutroIds: Set<String> = emptySet(),
     isVeryCompact: Boolean = false,
     isCompact: Boolean = false,
     onPlayNext: (Int) -> Unit,
@@ -3054,16 +3123,26 @@ fun FloatingNextEpisodePill(
             curPos >= effectiveStart && curPos < chapter.endTimeMs
         }
     }
-    val isSkippableActive = activeChapter?.type in listOf(
-        ChapterType.INTRO,
-        ChapterType.OUTRO,
-        ChapterType.RECAP
-    )
+    val terminalOutro = remember(chapters, duration) {
+        chapters.lastOrNull {
+            it.type == ChapterType.OUTRO &&
+                (duration <= 0L || (duration - it.endTimeMs) <= 120_000L)
+        }
+    }
+    // Only reveal "Up next" after any Skip Outro pill has been clicked or auto-faded
+    // (or playback reached ENDED / moved past a non-terminal outro).
+    val hasOutroBeenHandled = terminalOutro == null ||
+        terminalOutro.id in dismissedOutroIds ||
+        isAtEnd ||
+        (duration > 0L && terminalOutro.endTimeMs < duration && curPos >= terminalOutro.endTimeMs && remainingMs in 0L..45_000L)
+
     // An outro/credits segment in the middle of a movie or multi-episode file does not mean the video is ending
     val isTerminalOutro = activeChapter?.type == ChapterType.OUTRO &&
         duration > 20_000L &&
-        (duration - activeChapter.endTimeMs) <= 60_000L
-    val isVisible = isCurrentVideoPosition && (isNearEnd || isAtEnd || isTerminalOutro)
+        (duration - activeChapter.endTimeMs) <= 120_000L
+    val isSkippableActive = activeChapter?.type == ChapterType.INTRO ||
+        activeChapter?.type == ChapterType.RECAP
+    val isVisible = isCurrentVideoPosition && hasOutroBeenHandled && (isNearEnd || isAtEnd || isTerminalOutro)
 
     val normalPad = when {
         isVeryCompact -> 82.dp

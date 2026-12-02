@@ -30,6 +30,7 @@ import com.excavplayer.data.database.mapper.toDomain
 import com.excavplayer.library.VideoLibrary
 import com.excavplayer.media.thumbnail.ThumbnailLoader
 import com.excavplayer.player.core.PlayerController
+import com.excavplayer.subtitles.SubtitleUriResolver
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
@@ -137,20 +138,11 @@ class MainActivity : ComponentActivity() {
         try {
             contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         } catch (_: Throwable) {}
-        val cleanName = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':').orEmpty()
-        val ext = cleanName.substringAfterLast('.', "").lowercase()
-        val mimeType = when (ext) {
-            "srt" -> androidx.media3.common.MimeTypes.APPLICATION_SUBRIP
-            "vtt" -> androidx.media3.common.MimeTypes.TEXT_VTT
-            "ssa", "ass" -> androidx.media3.common.MimeTypes.TEXT_SSA
-            "ttml", "xml" -> androidx.media3.common.MimeTypes.APPLICATION_TTML
-            else -> contentResolver.getType(uri) ?: androidx.media3.common.MimeTypes.APPLICATION_SUBRIP
-        }
-        val label = if (cleanName.isNotBlank()) cleanName.substringBeforeLast('.') else "External Subtitle"
+        val resolved = SubtitleUriResolver.resolve(this, uri)
         playerController.addExternalSubtitle(
             uri = uri.toString(),
-            label = label,
-            mimeType = mimeType
+            label = resolved.label,
+            mimeType = resolved.mimeType
         )
     }
 

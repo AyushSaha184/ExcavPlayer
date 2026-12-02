@@ -23,6 +23,7 @@
     <string name="subtitle_delay">Subtitle Delay</string>
     <string name="create">Create</string>
     <string name="cancel">Cancel</string>
+    <string name="close">Close</string>
     <string name="refresh">Refresh</string>
 
     <string name="empty_continue">Nothing to continue watching</string>

@@ -216,4 +216,28 @@ class RoomDatabaseTest {
         val remaining = videoDao.getAllVideoIds()
         assertThat(remaining).containsExactly("normal").inOrder()
     }
+
+    @Test
+    fun `undismissFromContinueWatching restores dismissed video to continue watching`(): Unit = runBlocking {
+        val v1 = createVideoEntity("v1")
+        videoDao.insertVideo(v1)
+        playbackDao.upsertPlaybackState(
+            PlaybackEntity(
+                videoId = "v1",
+                currentPositionMs = 30_000L,
+                durationMs = 120_000L,
+                lastUpdatedTimestamp = 1000L
+            )
+        )
+
+        assertThat(videoDao.observeContinueWatching(0.95f).first().map { it.video.id })
+            .containsExactly("v1")
+
+        videoDao.dismissFromContinueWatching("v1")
+        assertThat(videoDao.observeContinueWatching(0.95f).first()).isEmpty()
+
+        videoDao.undismissFromContinueWatching("v1")
+        assertThat(videoDao.observeContinueWatching(0.95f).first().map { it.video.id })
+            .containsExactly("v1")
+    }
 }
