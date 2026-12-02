@@ -217,8 +217,7 @@ fun ExcavApp(
                             .fillMaxSize()
                             .then(if (useGlass) Modifier.layerBackdrop(appBackdrop!!) else Modifier)
                     ) {
-                    val isUpdateInProgress = updateState is com.excavplayer.update.UpdateState.Downloading ||
-                        updateState is com.excavplayer.update.UpdateState.Installing
+                    val isUpdateInProgress = updateState is com.excavplayer.update.UpdateState.Downloading
                     if (library.loading || isUpdateInProgress) {
                         SkeletonLoadingScreen(tab = tab)
                     } else {

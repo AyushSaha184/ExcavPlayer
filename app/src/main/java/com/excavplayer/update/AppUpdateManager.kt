@@ -1,35 +1,25 @@
 package com.excavplayer.update
 
-import android.app.PendingIntent
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
-import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
-import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
-import androidx.core.content.IntentCompat
 import com.excavplayer.BuildConfig
 import com.excavplayer.core.coroutine.DispatcherProvider
 import com.excavplayer.core.logging.AppLogger
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -68,7 +58,6 @@ sealed interface UpdateState {
         val totalBytes: Long,
         val progress: Float
     ) : UpdateState
-    data class Installing(val progress: Float = 1f) : UpdateState
     data class ReadyToInstall(val apkFile: File) : UpdateState
     data class Error(val message: String) : UpdateState
 }
@@ -87,7 +76,6 @@ class AppUpdateManager @Inject constructor(
     }
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    private val installScope = CoroutineScope(SupervisorJob() + dispatchers.io)
 
     private val _updateState = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val updateState: StateFlow<UpdateState> = _updateState.asStateFlow()
@@ -255,8 +243,9 @@ class AppUpdateManager @Inject constructor(
             }
 
             logger.i(TAG, "APK download completed: ${apkFile.absolutePath} (${apkFile.length()} bytes)")
-            _updateState.value = UpdateState.Installing(1f)
-            installApkInternal(apkFile)
+            // Dismiss dialog immediately so no redundant "Install Now" box appears
+            _updateState.value = UpdateState.Idle
+            installApk(apkFile)
         } catch (e: Exception) {
             if (isDownloadCancelled || e is CancellationException) {
                 logger.i(TAG, "Update download cancelled by user")
@@ -274,125 +263,8 @@ class AppUpdateManager @Inject constructor(
     }
 
     fun installApk(apkFile: File) {
-        installScope.launch {
-            installApkInternal(apkFile)
-        }
-    }
-
-    private fun installApkInternal(apkFile: File) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            _updateState.value = UpdateState.Installing(1f)
-            if (installViaPackageInstaller(apkFile)) {
-                return
-            }
-        }
-        _updateState.value = UpdateState.Idle
-        launchLegacyInstallerIntent(apkFile)
-    }
-
-    private fun installViaPackageInstaller(apkFile: File): Boolean {
-        val packageInstaller = context.packageManager.packageInstaller
-        var sessionId = -1
-        var session: PackageInstaller.Session? = null
-        var statusReceiver: BroadcastReceiver? = null
-        return try {
-            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-                setAppPackageName(context.packageName)
-                if (apkFile.length() > 0L) {
-                    setSize(apkFile.length())
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    setRequestUpdateOwnership(true)
-                }
-            }
-
-            sessionId = packageInstaller.createSession(params)
-            session = packageInstaller.openSession(sessionId)
-
-            FileInputStream(apkFile).use { input ->
-                session.openWrite("update_base.apk", 0L, apkFile.length()).use { output ->
-                    input.copyTo(output)
-                    session.fsync(output)
-                }
-            }
-
-            val action = "${context.packageName}.ACTION_PACKAGE_INSTALL_STATUS.$sessionId"
-            val receiver = object : BroadcastReceiver() {
-                override fun onReceive(ctx: Context?, intent: Intent?) {
-                    runCatching { context.unregisterReceiver(this) }
-                    intent ?: return
-                    val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
-                    val statusMessage = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
-                    when (status) {
-                        PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                            logger.i(TAG, "Update requires user confirmation; launching OS installer sheet")
-                            _updateState.value = UpdateState.Idle
-                            val confirmIntent = IntentCompat.getParcelableExtra(
-                                intent,
-                                Intent.EXTRA_INTENT,
-                                Intent::class.java
-                            )
-                            if (confirmIntent != null) {
-                                confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                runCatching { context.startActivity(confirmIntent) }
-                                    .onFailure {
-                                        logger.w(TAG, "Failed confirmation intent (${it.message}); using legacy installer")
-                                        launchLegacyInstallerIntent(apkFile)
-                                    }
-                            } else {
-                                launchLegacyInstallerIntent(apkFile)
-                            }
-                        }
-                        PackageInstaller.STATUS_SUCCESS -> {
-                            logger.i(TAG, "PackageInstaller update succeeded")
-                            runCatching { if (apkFile.exists()) apkFile.delete() }
-                            _updateState.value = UpdateState.Idle
-                        }
-                        PackageInstaller.STATUS_FAILURE_ABORTED -> {
-                            logger.i(TAG, "PackageInstaller update cancelled by user: $statusMessage")
-                            _updateState.value = UpdateState.Idle
-                        }
-                        else -> {
-                            logger.w(TAG, "PackageInstaller status=$status ($statusMessage); falling back to ACTION_VIEW")
-                            _updateState.value = UpdateState.Idle
-                            launchLegacyInstallerIntent(apkFile)
-                        }
-                    }
-                }
-            }
-            statusReceiver = receiver
-
-            ContextCompat.registerReceiver(
-                context,
-                receiver,
-                IntentFilter(action),
-                ContextCompat.RECEIVER_NOT_EXPORTED
-            )
-
-            val callbackIntent = Intent(action).setPackage(context.packageName)
-            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-            val pendingIntent = PendingIntent.getBroadcast(context, sessionId, callbackIntent, flags)
-            session.commit(pendingIntent.intentSender)
-            session.close()
-            session = null
-            true
-        } catch (e: Exception) {
-            logger.w(TAG, "PackageInstaller session failed (${e.message}); falling back to ACTION_VIEW")
-            statusReceiver?.let { runCatching { context.unregisterReceiver(it) } }
-            runCatching { session?.abandon() }
-            if (sessionId >= 0) {
-                runCatching { packageInstaller.abandonSession(sessionId) }
-            }
-            false
-        }
-    }
-
-    private fun launchLegacyInstallerIntent(apkFile: File) {
         try {
-            logger.i(TAG, "Launching legacy APK installer for: ${apkFile.absolutePath}")
+            logger.i(TAG, "Launching APK installer for: ${apkFile.absolutePath}")
             apkFile.deleteOnExit()
             val uri: Uri = FileProvider.getUriForFile(
                 context,

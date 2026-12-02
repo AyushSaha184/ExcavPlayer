@@ -47,16 +47,13 @@ fun UpdateDialog(
     onInstall: (File) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val isBusy = updateState is UpdateState.Downloading || updateState is UpdateState.Installing
+    val isDownloading = updateState is UpdateState.Downloading
     val isVisible = updateState is UpdateState.UpdateAvailable ||
-        updateState is UpdateState.Downloading ||
-        updateState is UpdateState.Installing ||
+        isDownloading ||
         updateState is UpdateState.ReadyToInstall
 
     BackHandler(enabled = isVisible) {
-        if (updateState !is UpdateState.Installing) {
-            onDismiss()
-        }
+        onDismiss()
     }
 
     val reducedMotion = rememberSystemReducedMotion()
@@ -77,12 +74,12 @@ fun UpdateDialog(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = if (isBusy) 0.40f else 0.55f))
+                    .background(Color.Black.copy(alpha = if (isDownloading) 0.40f else 0.55f))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = {
-                            if (!isBusy) {
+                            if (!isDownloading) {
                                 onDismiss()
                             }
                         }
@@ -119,10 +116,6 @@ fun UpdateDialog(
                             updateState = updateState,
                             onCancel = onDismiss
                         )
-                    }
-
-                    is UpdateState.Installing -> {
-                        InstallingContent()
                     }
 
                     is UpdateState.ReadyToInstall -> {
@@ -415,56 +408,6 @@ private fun DownloadingContent(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun InstallingContent() {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.08f))
-                    .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(20.dp),
-                    color = ExcavPalette.Silver,
-                    strokeWidth = 2.5.dp
-                )
-            }
-            Spacer(Modifier.width(14.dp))
-            Column {
-                Text(
-                    text = "Installing Update",
-                    color = ExcavPalette.Text,
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 17.sp
-                    )
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "Applying package update…",
-                    color = ExcavPalette.TextMuted,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp)
-                )
-            }
-        }
-
-        Spacer(Modifier.height(18.dp))
-
-        LinearProgressIndicator(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(ExcavShapes.Pill),
-            color = ExcavPalette.Silver,
-            trackColor = ExcavPalette.Line
-        )
     }
 }
 
