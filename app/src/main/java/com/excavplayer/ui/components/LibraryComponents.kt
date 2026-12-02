@@ -8,6 +8,7 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode as AnimRepeatMode
 import androidx.compose.animation.core.animateDpAsState
@@ -106,6 +107,10 @@ import com.excavplayer.ui.UserMessage
 import com.excavplayer.ui.theme.*
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import kotlinx.coroutines.launch
 import dagger.hilt.android.EntryPointAccessors
 import dev.chrisbanes.haze.HazeState
 
@@ -3363,10 +3368,19 @@ fun SleekSwitch(
 
 @Composable
 fun UserMessageHost(message: UserMessage?, onDismiss: () -> Unit) {
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val offsetY = remember { Animatable(0f) }
+    var isDragging by remember { mutableStateOf(false) }
+
     LaunchedEffect(message) {
         if (message != null) {
+            isDragging = false
+            offsetY.snapTo(0f)
             kotlinx.coroutines.delay(3000L)
-            onDismiss()
+            while (isDragging) {
+                kotlinx.coroutines.delay(50L)
+            }
+            latestOnDismiss()
         }
     }
 
@@ -3376,6 +3390,11 @@ fun UserMessageHost(message: UserMessage?, onDismiss: () -> Unit) {
     }
 
     val reducedMotion = rememberSystemReducedMotion()
+    val density = LocalDensity.current
+    val coroutineScope = rememberCoroutineScope()
+    val dismissThresholdPx = with(density) { 28.dp.toPx() }
+    val fadeRangePx = with(density) { 72.dp.toPx() }
+
     AnimatedVisibility(
         visible = message != null,
         enter = if (reducedMotion) EnterTransition.None else (slideInVertically(initialOffsetY = { -it }) + fadeIn()),
@@ -3389,6 +3408,63 @@ fun UserMessageHost(message: UserMessage?, onDismiss: () -> Unit) {
                     .fillMaxWidth()
                     .statusBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .graphicsLayer {
+                        translationY = offsetY.value
+                        alpha = if (offsetY.value < 0f) {
+                            (1f + offsetY.value / fadeRangePx).coerceIn(0.3f, 1f)
+                        } else {
+                            1f
+                        }
+                    }
+                    .pointerInput(activeMessage) {
+                        val velocityTracker = VelocityTracker()
+                        detectVerticalDragGestures(
+                            onDragStart = {
+                                isDragging = true
+                                velocityTracker.resetTracking()
+                            },
+                            onVerticalDrag = { change, dragAmount ->
+                                change.consume()
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                val nextOffset = (offsetY.value + dragAmount).coerceAtMost(0f)
+                                coroutineScope.launch {
+                                    offsetY.snapTo(nextOffset)
+                                }
+                            },
+                            onDragEnd = {
+                                isDragging = false
+                                val velocityY = velocityTracker.calculateVelocity().y
+                                val shouldDismiss = offsetY.value <= -dismissThresholdPx ||
+                                    (velocityY < -450f && offsetY.value < -6f)
+                                if (shouldDismiss) {
+                                    latestOnDismiss()
+                                } else {
+                                    coroutineScope.launch {
+                                        offsetY.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = if (reducedMotion) {
+                                                snap()
+                                            } else {
+                                                spring(
+                                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                                    stiffness = Spring.StiffnessMedium
+                                                )
+                                            }
+                                        )
+                                    }
+                                }
+                            },
+                            onDragCancel = {
+                                isDragging = false
+                                coroutineScope.launch {
+                                    offsetY.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = if (reducedMotion) snap() else spring()
+                                    )
+                                }
+                            }
+                        )
+                    }
                     .shadow(elevation = 12.dp, shape = messageShape, spotColor = Color.Black.copy(alpha = 0.45f))
                     .liquidGlass(shape = messageShape)
             ) {
@@ -3409,17 +3485,6 @@ fun UserMessageHost(message: UserMessage?, onDismiss: () -> Unit) {
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                         modifier = Modifier.weight(1f)
                     )
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.size(24.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = stringResource(R.string.cd_close),
-                            tint = ExcavPalette.TextMuted,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
                 }
             }
         }

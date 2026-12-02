@@ -654,6 +654,62 @@ class ChapterExtractorTest {
     }
 
     @Test
+    fun testOutroDetectionAvoidsEarlyFalsePositivesAndDetectsEndCreditsEdgeCases() {
+        // Avoid false positives on story words containing ending/closing/credit/ed
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("Defending the Gate"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("Closing In"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("Credit Card"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("Special Ed"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("Co-ed Dorm"))
+        assertEquals(ChapterType.REGULAR, MediaChapter.determineChapterType("False Ending"))
+
+        // Detect expanded real-world outro/credits titles including combined Credits & Preview
+        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("Credits & Next Episode Preview"))
+        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("Final Credits"))
+        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("End Roll"))
+        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("Encerramento"))
+        assertEquals(ChapterType.OUTRO, MediaChapter.determineChapterType("04. ed"))
+
+        // 24-min show with 4.5m final act before 90s credits must pick the 90s credits, not the 4.5m act
+        val episodeWithLongClimax = listOf(
+            RawChapter("e1", "Chapter 1", 0L),
+            RawChapter("e2", "Chapter 2", 90_000L),
+            RawChapter("e3", "Chapter 3", 1_080_000L), // 4.5m climax
+            RawChapter("e4", "Chapter 4", 1_350_000L)  // 90s real credits
+        )
+        val normalizedEpisode = extractor.sanitizeAndNormalize(episodeWithLongClimax, videoDurationMs = 1_440_000L)
+        assertEquals(ChapterType.REGULAR, normalizedEpisode[2].type)
+        assertEquals(ChapterType.OUTRO, normalizedEpisode[3].type)
+
+        // 30-min video with 2.5m credits starting 3m before end + 30s end card
+        val threeMinBeforeEnd = listOf(
+            RawChapter("m1", "01", 0L),
+            RawChapter("m2", "02", 90_000L),
+            RawChapter("m3", "03", 1_620_000L), // 2.5m credits (3m before end)
+            RawChapter("m4", "04", 1_770_000L)  // 30s end card
+        )
+        val normalizedThreeMin = extractor.sanitizeAndNormalize(threeMinBeforeEnd, videoDurationMs = 1_800_000L)
+        assertEquals(ChapterType.OUTRO, normalizedThreeMin[2].type)
+        assertEquals(ChapterType.REGULAR, normalizedThreeMin[3].type)
+
+        // 2-chapter video with 2.5m credits at the end
+        val twoChapterVideo = listOf(
+            RawChapter("t1", "Chapter 1", 0L),
+            RawChapter("t2", "Chapter 2", 1_200_000L)
+        )
+        val normalizedTwo = extractor.sanitizeAndNormalize(twoChapterVideo, videoDurationMs = 1_350_000L)
+        assertEquals(ChapterType.REGULAR, normalizedTwo[0].type)
+        assertEquals(ChapterType.OUTRO, normalizedTwo[1].type)
+
+        // Uniform 5-minute auto-generated chapters must not mark final 5-minute segment as Outro
+        val uniformAuto = (0 until 6).map { i ->
+            RawChapter("u$i", "Chapter ${i + 1}", i * 300_000L)
+        }
+        val normalizedUniform = extractor.sanitizeAndNormalize(uniformAuto, videoDurationMs = 1_800_000L)
+        assertTrue(normalizedUniform.none { it.type == ChapterType.OUTRO })
+    }
+
+    @Test
     fun testExtractMkvWithManyClustersAndInfoDuration() {
         val atom0 = ebmlElement(
             0xB6L,

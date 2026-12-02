@@ -283,7 +283,7 @@ class ChapterExtractor @Inject constructor(
         chapters: List<MediaChapter>,
         videoDurationMs: Long?
     ): List<MediaChapter> {
-        if (chapters.size < 3 || videoDurationMs == null || videoDurationMs < 360_000L) {
+        if (chapters.size < 2 || videoDurationMs == null || videoDurationMs < 180_000L) {
             return chapters
         }
 
@@ -293,7 +293,7 @@ class ChapterExtractor @Inject constructor(
         val hasExplicitRecap = updated.any { it.type == ChapterType.RECAP }
 
         var introIndex = updated.indexOfFirst { it.type == ChapterType.INTRO }
-        if (!hasExplicitIntro) {
+        if (!hasExplicitIntro && videoDurationMs >= 360_000L) {
             val earlyWindowMs = minOf((videoDurationMs * 0.25).toLong(), 360_000L)
             for (i in 0 until updated.lastIndex) {
                 val ch = updated[i]
@@ -327,52 +327,78 @@ class ChapterExtractor @Inject constructor(
             }
         }
 
-        if (!hasExplicitOutro) {
-            val minOutroStartMs = maxOf((videoDurationMs * 0.65).toLong(), videoDurationMs - 900_000L)
-            val maxOutroDurMs = if (videoDurationMs >= 2_400_000L) 900_000L else 300_000L
-            val lastIdx = updated.lastIndex
-            val lastCh = updated.getOrNull(lastIdx)
-            val lastDur = if (lastCh != null) lastCh.endTimeMs - lastCh.startTimeMs else 0L
-            val prevIdx = lastIdx - 1
-            val prevCh = updated.getOrNull(prevIdx)
-            val prevDur = if (prevIdx >= 1 && prevCh != null) prevCh.endTimeMs - prevCh.startTimeMs else 0L
-            val prev2Idx = lastIdx - 2
-            val prev2Ch = updated.getOrNull(prev2Idx)
-            val prev2Dur = if (prev2Idx >= 1 && prev2Ch != null) prev2Ch.endTimeMs - prev2Ch.startTimeMs else 0L
-
-            val tailIsShortOrPreview = lastCh?.type == ChapterType.PREVIEW || lastDur <= 120_000L
-            val preferPrevAsCredits = prevIdx >= 1 && tailIsShortOrPreview && prevDur >= 30_000L &&
-                (lastCh?.type == ChapterType.PREVIEW || prevDur > lastDur)
-            val prevIsShortOrPreview = prevCh?.type == ChapterType.PREVIEW || prevDur <= 120_000L
-            val preferPrev2AsCredits = prev2Idx >= 1 && tailIsShortOrPreview && prevIsShortOrPreview &&
-                prev2Dur >= 30_000L && prev2Dur > prevDur
-
-            val candidateIndices = buildList {
-                if (preferPrev2AsCredits) add(prev2Idx)
-                if (preferPrevAsCredits) add(prevIdx)
-                if (lastIdx >= 1) add(lastIdx)
-                if (prevIdx >= 1 && tailIsShortOrPreview && prevIdx !in this) add(prevIdx)
-                if (prev2Idx >= 1 && tailIsShortOrPreview && prevIsShortOrPreview && prev2Idx !in this) add(prev2Idx)
+        if (!hasExplicitOutro && !looksLikeUniformAutoChapters(updated)) {
+            val isLongVideo = videoDurationMs >= 2_400_000L
+            val minOutroStartMs = if (isLongVideo) {
+                maxOf((videoDurationMs * 0.80).toLong(), videoDurationMs - 900_000L)
+            } else {
+                maxOf((videoDurationMs * 0.78).toLong(), videoDurationMs - 360_000L)
             }
-            for (idx in candidateIndices) {
+            val maxOutroDurMs = when {
+                videoDurationMs >= 5_400_000L -> 900_000L
+                isLongVideo -> 720_000L
+                else -> 240_000L
+            }
+            val minBodyDurMs = if (videoDurationMs < 600_000L) {
+                maxOf(120_000L, (videoDurationMs * 0.45).toLong())
+            } else {
+                180_000L
+            }
+
+            fun isOutroCandidate(idx: Int): Boolean {
+                if (idx !in 1 until updated.size) return false
                 val ch = updated[idx]
                 val segDur = ch.endTimeMs - ch.startTimeMs
+                if (ch.type != ChapterType.REGULAR || !MediaChapter.isGenericTitle(ch.title)) return false
+                if (ch.startTimeMs < minOutroStartMs) return false
+                if (segDur !in 15_000L..maxOutroDurMs) return false
                 val hasLongBodyBefore = (0 until idx).any { j ->
-                    (updated[j].endTimeMs - updated[j].startTimeMs) >= 180_000L
+                    (updated[j].endTimeMs - updated[j].startTimeMs) >= minBodyDurMs
                 }
-                if (ch.type == ChapterType.REGULAR &&
-                    MediaChapter.isGenericTitle(ch.title) &&
-                    ch.startTimeMs >= minOutroStartMs &&
-                    segDur in 15_000L..maxOutroDurMs &&
-                    hasLongBodyBefore
-                ) {
-                    updated[idx] = ch.copy(title = "Outro", type = ChapterType.OUTRO)
-                    break
+                if (!hasLongBodyBefore) return false
+                if ((videoDurationMs - ch.endTimeMs) > 240_000L) return false
+                return (idx + 1 until updated.size).all { k ->
+                    val tail = updated[k]
+                    tail.type == ChapterType.PREVIEW || (tail.endTimeMs - tail.startTimeMs) <= 75_000L
                 }
+            }
+
+            val minCandidateIdx = maxOf(1, updated.lastIndex - 3)
+            for (idx in updated.lastIndex downTo minCandidateIdx) {
+                if (!isOutroCandidate(idx)) continue
+                val ch = updated[idx]
+                val segDur = ch.endTimeMs - ch.startTimeMs
+                val canYieldToEarlier = segDur <= 65_000L && (idx == updated.lastIndex || segDur < 25_000L)
+                val supersededByEarlier = canYieldToEarlier && (idx - 1 downTo minCandidateIdx).any { earlierIdx ->
+                    val betweenAreNonStory = (earlierIdx + 1 until idx).all { mid ->
+                        val m = updated[mid]
+                        m.type == ChapterType.PREVIEW || (m.endTimeMs - m.startTimeMs) < 25_000L
+                    }
+                    betweenAreNonStory &&
+                        isOutroCandidate(earlierIdx) &&
+                        (updated[earlierIdx].endTimeMs - updated[earlierIdx].startTimeMs) >= maxOf(45_000L, segDur * 2)
+                }
+                if (supersededByEarlier) continue
+                updated[idx] = ch.copy(title = "Outro", type = ChapterType.OUTRO)
+                break
             }
         }
 
         return updated
+    }
+
+    private fun looksLikeUniformAutoChapters(chapters: List<MediaChapter>): Boolean {
+        if (chapters.size < 5) return false
+        if (!chapters.all { it.type == ChapterType.REGULAR && MediaChapter.isGenericTitle(it.title) }) {
+            return false
+        }
+        val durations = chapters.map { it.endTimeMs - it.startTimeMs }
+        val bodySorted = durations.dropLast(1).sorted()
+        val median = bodySorted[bodySorted.size / 2]
+        if (median < 120_000L) return false
+        val bodyUniform = bodySorted.all { kotlin.math.abs(it - median) <= median * 0.15 }
+        val tailMatchesInterval = kotlin.math.abs(durations.last() - median) <= median * 0.25
+        return bodyUniform && tailMatchesInterval
     }
 
     private fun sanitizeTitle(rawTitle: String, index: Int): String {

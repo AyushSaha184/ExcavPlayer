@@ -3263,12 +3263,18 @@ fun SeekbarPreviewPopup(
         }
     }
 
+    var lastScrubTargetMs by remember(video?.id) { mutableLongStateOf(0L) }
+    if (scrubState != null) {
+        lastScrubTargetMs = scrubState.targetMs
+    }
+    val activeTargetMs = scrubState?.targetMs ?: lastScrubTargetMs
+
     val reducedMotion = rememberSystemReducedMotion()
 
     AnimatedVisibility(
         visible = scrubState != null && durationMs > 0L,
-        enter = if (reducedMotion) EnterTransition.None else (fadeIn(tween(100)) + scaleIn(initialScale = 0.88f, animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium))),
-        exit = if (reducedMotion) ExitTransition.None else (fadeOut(tween(100)) + scaleOut(targetScale = 0.88f, animationSpec = tween(100))),
+        enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(100)),
+        exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(100)),
         modifier = modifier.fillMaxWidth()
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -3276,8 +3282,8 @@ fun SeekbarPreviewPopup(
             val popupWidth = if (isVeryCompact) 130.dp else if (isCompact) 155.dp else 180.dp
             val popupHeight = if (isVeryCompact) 75.dp else if (isCompact) 88.dp else 102.dp
 
-            val scrubFrac = if (durationMs > 0L && scrubState != null) {
-                (scrubState.targetMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+            val scrubFrac = if (durationMs > 0L) {
+                (activeTargetMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
             } else 0f
 
             // Calculate x offset centered around the thumb, clamped to container edges
@@ -3327,7 +3333,7 @@ fun SeekbarPreviewPopup(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = formatDuration(scrubState?.targetMs ?: 0L),
+                        text = formatDuration(activeTargetMs),
                         color = Color.White,
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.Bold,

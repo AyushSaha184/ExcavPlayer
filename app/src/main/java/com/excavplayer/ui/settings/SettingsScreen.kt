@@ -11,6 +11,32 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import com.excavplayer.ui.components.GlassmorphicBackButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.Audiotrack
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BlurOff
+import androidx.compose.material.icons.rounded.BrightnessHigh
+import androidx.compose.material.icons.rounded.ClosedCaption
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.DisplaySettings
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.MotionPhotosOff
+import androidx.compose.material.icons.rounded.NewReleases
+import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.ScreenLockPortrait
+import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -20,6 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -83,7 +110,7 @@ fun SettingsScreen(
             SettingsSectionHeader(title = "Playback")
             SettingsCardContainer {
                 SettingsSwitchRow(
-                    icon = SfIcons.AutoResume,
+                    icon = Icons.Rounded.PlayCircle,
                     title = "Auto Resume",
                     subtitle = "Automatically resume from last position",
                     checked = settings.autoResume,
@@ -91,7 +118,7 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsSwitchRow(
-                    icon = SfIcons.AutoplayNext,
+                    icon = Icons.Rounded.SkipNext,
                     title = "Autoplay Next Video",
                     subtitle = "Automatically play next video in queue",
                     checked = settings.autoplayNextVideo,
@@ -99,7 +126,7 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsSwitchRow(
-                    icon = SfIcons.ScreenLockPause,
+                    icon = Icons.Rounded.ScreenLockPortrait,
                     title = "Pause when Screen Turns Off",
                     subtitle = "Automatically stop playback when device screen locks",
                     checked = settings.stopOnScreenOff,
@@ -107,14 +134,14 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsNavRow(
-                    icon = SfIcons.HardwareAccel,
+                    icon = Icons.Rounded.Memory,
                     title = "Hardware Acceleration",
                     subtitle = settings.hardwareAccelerationMode,
                     onClick = { activeDialog = SettingDialog.HARDWARE_ACCELERATION }
                 )
                 SettingsDivider()
                 SettingsSwitchRow(
-                    icon = SfIcons.RefreshRate,
+                    icon = Icons.Rounded.DisplaySettings,
                     title = "Match Display Refresh Rate",
                     subtitle = null,
                     checked = settings.matchDisplayRefreshRate,
@@ -122,7 +149,7 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsSwitchRow(
-                    icon = SfIcons.Brightness,
+                    icon = Icons.Rounded.BrightnessHigh,
                     title = "HDR Brightness",
                     subtitle = "Toggle brightness for HDR video playback",
                     checked = settings.hdrBrightnessEnabled,
@@ -130,14 +157,14 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsNavRow(
-                    icon = SfIcons.Speed,
+                    icon = Icons.Rounded.Speed,
                     title = "Default Playback Speed",
                     subtitle = "${settings.defaultPlaybackSpeed}x",
                     onClick = { activeDialog = SettingDialog.SPEED }
                 )
                 SettingsDivider()
                 SettingsNavRow(
-                    icon = SfIcons.Repeat,
+                    icon = Icons.Rounded.Repeat,
                     title = "Default Repeat Mode",
                     subtitle = when (settings.defaultRepeatMode) {
                         RepeatMode.OFF -> "Off"
@@ -148,21 +175,21 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsNavRow(
-                    icon = SfIcons.Orientation,
+                    icon = Icons.Rounded.ScreenRotation,
                     title = "Default Screen Orientation",
                     subtitle = settings.defaultScreenOrientation,
                     onClick = { activeDialog = SettingDialog.ORIENTATION }
                 )
                 SettingsDivider()
                 SettingsNavRow(
-                    icon = SfIcons.MediaFit,
+                    icon = Icons.Rounded.AspectRatio,
                     title = "Default Media Fit",
                     subtitle = settings.defaultMediaFit,
                     onClick = { activeDialog = SettingDialog.MEDIA_FIT }
                 )
                 SettingsDivider()
                 SettingsSwitchRow(
-                    icon = SfIcons.ContinueWatching,
+                    icon = Icons.Rounded.History,
                     title = "Continue Watching",
                     subtitle = "Show in-progress videos on home screen",
                     checked = settings.continueWatchingEnabled,
@@ -176,7 +203,7 @@ fun SettingsScreen(
             SettingsSectionHeader(title = "Audio & Media")
             SettingsCardContainer {
                 SettingsSwitchRow(
-                    icon = SfIcons.Headphones,
+                    icon = Icons.Rounded.Headphones,
                     title = "Headset Detection",
                     subtitle = "Auto pause when disconnected / resume when connected",
                     checked = settings.headsetDetectionEnabled,
@@ -184,7 +211,7 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsSwitchRow(
-                    icon = SfIcons.Subtitles,
+                    icon = Icons.Rounded.ClosedCaption,
                     title = "Auto Enable Subtitles",
                     subtitle = "When subtitles are available in media",
                     checked = settings.subtitlesEnabled,
@@ -192,14 +219,14 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsNavRow(
-                    icon = SfIcons.Language,
+                    icon = Icons.Rounded.Language,
                     title = "Default Subtitle Language",
                     subtitle = settings.preferredSubtitleLanguage ?: "English",
                     onClick = { activeDialog = SettingDialog.SUB_LANG }
                 )
                 SettingsDivider()
                 SettingsNavRow(
-                    icon = SfIcons.AudioTrack,
+                    icon = Icons.Rounded.Audiotrack,
                     title = "Default Audio Track",
                     subtitle = settings.preferredAudioLanguage ?: "English",
                     onClick = { activeDialog = SettingDialog.AUDIO_LANG }
@@ -212,7 +239,7 @@ fun SettingsScreen(
             SettingsSectionHeader(title = "Gestures")
             SettingsCardContainer {
                 SettingsSwitchRow(
-                    icon = SfIcons.BrightnessGesture,
+                    icon = Icons.Rounded.BrightnessHigh,
                     title = "Brightness Gesture",
                     subtitle = "Swipe left side of screen",
                     checked = settings.brightnessGestureEnabled,
@@ -220,7 +247,7 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsSwitchRow(
-                    icon = SfIcons.Volume,
+                    icon = Icons.AutoMirrored.Rounded.VolumeUp,
                     title = "Volume Gesture",
                     subtitle = "Swipe right side of screen",
                     checked = settings.volumeGestureEnabled,
@@ -228,7 +255,7 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsNavRow(
-                    icon = SfIcons.Gestures,
+                    icon = Icons.Rounded.TouchApp,
                     title = "Double-tap skip",
                     subtitle = when (settings.doubleTapSeekSeconds) {
                         5 -> "5 seconds"
@@ -242,7 +269,7 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsNavRow(
-                    icon = SfIcons.FastForward,
+                    icon = Icons.Rounded.FastForward,
                     title = "Hold to fast forward",
                     subtitle = if (settings.holdToFastForwardSpeed == 0) "Off" else "${settings.holdToFastForwardSpeed}x",
                     onClick = { activeDialog = SettingDialog.HOLD_TO_FAST_FORWARD }
@@ -257,7 +284,7 @@ fun SettingsScreen(
                 val glassSupported = isGlassSupported()
                 val isLiquidGlassActive = settings.liquidGlassEnabled && glassSupported
                 SettingsSwitchRow(
-                    icon = SfIcons.AutoAwesome,
+                    icon = Icons.Rounded.AutoAwesome,
                     title = "Liquid Glass",
                     subtitle = if (glassSupported) "Live refracting glass on bars, menus, and popups (Uses more battery)" else "Requires Android 12 or newer",
                     checked = isLiquidGlassActive,
@@ -266,7 +293,7 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsSwitchRow(
-                    icon = SfIcons.BlurOff,
+                    icon = Icons.Rounded.BlurOff,
                     title = "Remove dynamic blur",
                     subtitle = "Remove all type of blurs (For low-end devices)",
                     checked = settings.removeDynamicBlur && !isLiquidGlassActive,
@@ -275,7 +302,7 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsSwitchRow(
-                    icon = SfIcons.AnimationsOff,
+                    icon = Icons.Rounded.MotionPhotosOff,
                     title = "Remove all animations",
                     subtitle = "Removes all the animations from the app",
                     checked = settings.removeAllAnimations,
@@ -290,7 +317,7 @@ fun SettingsScreen(
             SettingsSectionHeader(title = "System & Updates")
             SettingsCardContainer {
                 SettingsSwitchRow(
-                    icon = SfIcons.Rescan,
+                    icon = Icons.Rounded.Refresh,
                     title = "Auto Rescan on Startup",
                     subtitle = "Scan folders for new media on app launch",
                     checked = settings.autoRescanOnLaunch,
@@ -298,14 +325,14 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsNavRow(
-                    icon = SfIcons.UpdateCheck,
+                    icon = Icons.Rounded.SystemUpdate,
                     title = "Check for Updates",
                     subtitle = "Current version: v${com.excavplayer.BuildConfig.VERSION_NAME}",
                     onClick = { vm.checkForUpdates(isManualCheck = true) }
                 )
                 SettingsDivider()
                 SettingsNavRow(
-                    icon = SfIcons.SourceCode,
+                    icon = Icons.Rounded.Code,
                     title = "GitHub Repository",
                     subtitle = "View source code & issues",
                     onClick = {
@@ -315,7 +342,7 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsNavRow(
-                    icon = SfIcons.Changelog,
+                    icon = Icons.Rounded.NewReleases,
                     title = "Releases & Changelog",
                     subtitle = "View version history & download APKs",
                     onClick = {
@@ -550,7 +577,7 @@ private fun SettingsDivider() {
     HorizontalDivider(
         color = ExcavPalette.Line.copy(alpha = 0.5f),
         thickness = 0.5.dp,
-        modifier = Modifier.padding(start = 57.dp)
+        modifier = Modifier.padding(start = 48.dp)
     )
 }
 
@@ -563,6 +590,12 @@ private fun SettingsRow(
     rowModifier: Modifier,
     trailing: @Composable () -> Unit
 ) {
+    val density = LocalDensity.current
+    val titleLineHeightDp = with(density) { 20.sp.toDp() }
+    val iconSlotWidth = 20.dp
+    val iconTitleGap = 14.dp
+    val contentIndent = iconSlotWidth + iconTitleGap
+
     Row(
         modifier = rowModifier
             .fillMaxWidth()
@@ -572,21 +605,29 @@ private fun SettingsRow(
         Column(modifier = Modifier.weight(1f)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.Top
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (enabled) Color.White else ExcavPalette.TextMuted.copy(alpha = 0.4f),
-                    modifier = Modifier.size(28.8.dp)
-                )
-                Spacer(Modifier.width(14.dp))
+                Box(
+                    modifier = Modifier
+                        .width(iconSlotWidth)
+                        .height(titleLineHeightDp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = if (enabled) Color.White else ExcavPalette.TextMuted.copy(alpha = 0.4f),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Spacer(Modifier.width(iconTitleGap))
                 Text(
                     text = title,
                     color = if (enabled) ExcavPalette.Text else ExcavPalette.TextMuted,
                     style = MaterialTheme.typography.bodyLarge.copy(
                         fontWeight = FontWeight.Medium,
-                        fontSize = 15.sp
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp
                     )
                 )
             }
@@ -596,7 +637,7 @@ private fun SettingsRow(
                     text = subtitle,
                     color = ExcavPalette.TextMuted,
                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
-                    modifier = Modifier.padding(start = 42.8.dp)
+                    modifier = Modifier.padding(start = contentIndent)
                 )
             }
         }
