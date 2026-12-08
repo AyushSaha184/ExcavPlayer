@@ -249,11 +249,17 @@ interface VideoDao {
     @Update
     suspend fun updateVideo(video: VideoEntity)
 
-    @Query("UPDATE videos SET display_name = :newName WHERE id = :videoId")
-    suspend fun renameVideo(videoId: String, newName: String)
+    @Query("UPDATE videos SET display_name = :newName, cleaned_title = :cleanedTitle WHERE id = :videoId")
+    suspend fun renameVideo(videoId: String, newName: String, cleanedTitle: String)
 
-    @Query("UPDATE videos SET display_name = :newName, uri = :newUri WHERE id = :videoId")
-    suspend fun renameVideoWithUri(videoId: String, newName: String, newUri: String)
+    @Query("UPDATE videos SET display_name = :newName, cleaned_title = :cleanedTitle, uri = :newUri WHERE id = :videoId")
+    suspend fun renameVideoWithUri(videoId: String, newName: String, cleanedTitle: String, newUri: String)
+
+    @Query("SELECT id, display_name FROM videos WHERE cleaned_title = ''")
+    suspend fun getVideosMissingCleanedTitle(): List<IdNameTuple>
+
+    @Query("UPDATE videos SET cleaned_title = :cleanedTitle WHERE id = :videoId")
+    suspend fun updateCleanedTitle(videoId: String, cleanedTitle: String)
 
     @Query("DELETE FROM videos WHERE id = :videoId")
     suspend fun deleteVideo(videoId: String)

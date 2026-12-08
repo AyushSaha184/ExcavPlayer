@@ -24,8 +24,12 @@ data class Video(
     val sourceType: MediaSourceType = MediaSourceType.LOCAL_MEDIASTORE,
     val availability: MediaAvailability = MediaAvailability.AVAILABLE,
     val resumePositionMs: Long? = null,
-    val isCompleted: Boolean = false
+    val isCompleted: Boolean = false,
+    val cleanedTitle: String = ""
 ) {
+    val displayTitle: String
+        get() = cleanedTitle.ifBlank { displayName }
+
     val aspectRatio: Float
         get() = if (height > 0 && width > 0) width.toFloat() / height.toFloat() else 16f / 9f
 

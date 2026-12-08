@@ -14,6 +14,7 @@ import com.excavplayer.data.database.entity.VideoEntity
 import com.excavplayer.domain.derivation.LibraryDerivation
 import com.excavplayer.domain.model.MediaAvailability
 import com.excavplayer.domain.model.MediaSourceType
+import com.excavplayer.subtitles.formatDisplayTitle
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -258,7 +259,8 @@ class MediaStoreDataSource @Inject constructor(
                     relativePath = relativePath,
                     sourceType = MediaSourceType.LOCAL_MEDIASTORE.name,
                     availability = MediaAvailability.AVAILABLE.name,
-                    lastScannedTimestamp = System.currentTimeMillis()
+                    lastScannedTimestamp = System.currentTimeMillis(),
+                    cleanedTitle = formatDisplayTitle(displayName)
                 )
             )
         }

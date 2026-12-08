@@ -62,7 +62,6 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.layout.Layout
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -124,8 +123,14 @@ import com.excavplayer.ui.theme.rememberSystemReducedMotion
 enum class ScrubSource { SLIDER, SWIPE }
 data class ScrubState(val targetMs: Long, val source: ScrubSource)
 private enum class DragClassifierMode { NONE, VERTICAL, HORIZONTAL_SEEK }
-private enum class PlayerSheet { SUBTITLES, AUDIO, SPEED, CHAPTERS, MORE_OPTIONS, EQUALIZER, SUBTITLE_CUSTOMIZATION }
+private enum class PlayerSheet { SUBTITLES, AUDIO, SPEED, CHAPTERS, MORE_OPTIONS, EQUALIZER, PROPERTIES }
 private enum class DoubleTapSide { LEFT, RIGHT }
+private data class GestureHudState(
+    val text: String,
+    val icon: ImageVector? = null,
+    val progress: Float? = null,
+    val isBoost: Boolean = false
+)
 
 /** Rising-friction clamp: motion keeps moving past `limit` but with diminishing effect. */
 private fun rubberClamp(raw: Float, limit: Float): Float {
@@ -215,11 +220,12 @@ fun PlayerScreen(
         )
     }
 
-    // Gesture HUD states
-    var gestureHudText by remember { mutableStateOf<String?>(null) }
-    var gestureHudProgress by remember { mutableFloatStateOf(0f) }
-    var gestureHudIcon by remember { mutableStateOf<ImageVector?>(null) }
-    var gestureHudIsBoost by remember { mutableStateOf(false) }
+    // Gesture HUD states (single atomic snapshot + last non-null for exit transitions so pill is never blank)
+    var gestureHud by remember { mutableStateOf<GestureHudState?>(null) }
+    var lastGestureHud by remember { mutableStateOf<GestureHudState?>(null) }
+    if (gestureHud != null) {
+        lastGestureHud = gestureHud
+    }
     var holdFastForwardActive by remember { mutableStateOf(false) }
 
     var doubleTapSeekSide by remember { mutableStateOf<DoubleTapSide?>(null) }
@@ -241,13 +247,10 @@ fun PlayerScreen(
     }
 
     // Clear gesture HUD automatically
-    LaunchedEffect(gestureHudText) {
-        if (gestureHudText != null) {
+    LaunchedEffect(gestureHud) {
+        if (gestureHud != null) {
             delay(1200L)
-            gestureHudText = null
-            gestureHudIcon = null
-            gestureHudProgress = 0f
-            gestureHudIsBoost = false
+            gestureHud = null
         }
     }
 
@@ -447,8 +450,10 @@ fun PlayerScreen(
             AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Crop / Zoom"
             else -> "Fit to Screen"
         }
-        gestureHudText = label
-        gestureHudIcon = Icons.Default.AspectRatio
+        gestureHud = GestureHudState(
+            text = label,
+            icon = Icons.Default.AspectRatio
+        )
     }
 
     BoxWithConstraints(
@@ -521,8 +526,10 @@ fun PlayerScreen(
                             if (zoomScale > 1.05f) {
                                 zoomScale = 1f
                                 panOffset = Offset.Zero
-                                gestureHudText = "Zoom 100%"
-                                gestureHudIcon = Icons.Default.ZoomOut
+                                gestureHud = GestureHudState(
+                                    text = "Zoom 100%",
+                                    icon = Icons.Default.ZoomOut
+                                )
                                 return@detectTapGestures
                             }
                             val width = size.width
@@ -633,10 +640,7 @@ fun PlayerScreen(
                                 dragMode = DragClassifierMode.NONE
                                 isDragEligible = false
                                 isSwipeGestureActive = false
-                                gestureHudText = null
-                                gestureHudIcon = null
-                                gestureHudProgress = 0f
-                                gestureHudIsBoost = false
+                                gestureHud = null
                                 onUserInteraction()
                             },
                             onDragCancel = {
@@ -646,10 +650,7 @@ fun PlayerScreen(
                                 dragMode = DragClassifierMode.NONE
                                 isDragEligible = false
                                 isSwipeGestureActive = false
-                                gestureHudText = null
-                                gestureHudIcon = null
-                                gestureHudProgress = 0f
-                                gestureHudIsBoost = false
+                                gestureHud = null
                             },
                             onDrag = { change, dragAmount ->
                                 if (!isDragEligible) return@detectDragGestures
@@ -697,10 +698,12 @@ fun PlayerScreen(
                                         val currentBrightness = activity?.window?.attributes?.screenBrightness?.takeIf { it >= 0f } ?: 0.5f
                                         val newBrightness = (currentBrightness - (dragAmount.y / size.height) * 1.5f).coerceIn(0.01f, 1f)
                                         activity?.window?.attributes = activity.window.attributes.apply { screenBrightness = newBrightness }
-                                        gestureHudText = "Brightness ${(newBrightness * 100).toInt()}%"
-                                        gestureHudProgress = newBrightness
-                                        gestureHudIsBoost = false
-                                        gestureHudIcon = Icons.Default.WbSunny
+                                        gestureHud = GestureHudState(
+                                            text = "Brightness ${(newBrightness * 100).toInt()}%",
+                                            icon = Icons.Default.WbSunny,
+                                            progress = newBrightness,
+                                            isBoost = false
+                                        )
                                     } else if (!isLeft && settings.volumeGestureEnabled) {
                                         audioManager?.let { am ->
                                             val maxVol = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
@@ -714,22 +717,26 @@ fun PlayerScreen(
                                                 val targetDeviceVol = (currentEffectiveVol * maxVol).roundToInt().coerceIn(0, maxVol)
                                                 am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, targetDeviceVol, 0)
                                                 val volPercent = (currentEffectiveVol * 100f).roundToInt()
-                                                gestureHudText = "Volume $volPercent%"
-                                                gestureHudProgress = currentEffectiveVol
-                                                gestureHudIsBoost = false
-                                                gestureHudIcon = if (targetDeviceVol == 0) {
-                                                    Icons.AutoMirrored.Filled.VolumeOff
-                                                } else {
-                                                    Icons.AutoMirrored.Filled.VolumeUp
-                                                }
+                                                gestureHud = GestureHudState(
+                                                    text = "Volume $volPercent%",
+                                                    icon = if (targetDeviceVol == 0) {
+                                                        Icons.AutoMirrored.Filled.VolumeOff
+                                                    } else {
+                                                        Icons.AutoMirrored.Filled.VolumeUp
+                                                    },
+                                                    progress = currentEffectiveVol,
+                                                    isBoost = false
+                                                )
                                             } else {
                                                 am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, maxVol, 0)
                                                 player.setVolume(currentEffectiveVol)
                                                 val volPercent = (currentEffectiveVol * 100f).roundToInt()
-                                                gestureHudText = "Volume $volPercent% (Boost)"
-                                                gestureHudProgress = (currentEffectiveVol - 1.0f).coerceIn(0f, 1f)
-                                                gestureHudIsBoost = true
-                                                gestureHudIcon = Icons.AutoMirrored.Filled.VolumeUp
+                                                gestureHud = GestureHudState(
+                                                    text = "Volume $volPercent% (Boost)",
+                                                    icon = Icons.AutoMirrored.Filled.VolumeUp,
+                                                    progress = (currentEffectiveVol - 1.0f).coerceIn(0f, 1f),
+                                                    isBoost = true
+                                                )
                                             }
                                         }
                                     }
@@ -762,6 +769,7 @@ fun PlayerScreen(
                     setBackgroundColor(android.graphics.Color.BLACK)
                     setShutterBackgroundColor(android.graphics.Color.BLACK)
                     this.resizeMode = if (isPip) AspectRatioFrameLayout.RESIZE_MODE_FIT else resizeMode
+                    applySubtitleStyles(subtitleView, settings)
                 }
             },
             update = { playerView ->
@@ -769,6 +777,7 @@ fun PlayerScreen(
                 val currentVidId = state.currentVideo?.id
                 playerView.keepScreenOn = state.playback.isPlaying
                 playerView.resizeMode = if (isPip) AspectRatioFrameLayout.RESIZE_MODE_FIT else resizeMode
+                applySubtitleStyles(playerView.subtitleView, settings)
                 activeSurfaceView = playerView.videoSurfaceView as? android.view.SurfaceView
 
                 // Display Refresh Rate Optimization (Judder-Free Playback)
@@ -876,12 +885,12 @@ fun PlayerScreen(
         val hudProgWidth = if (isVeryCompact) 75.dp else if (isCompact) 95.dp else 120.dp
 
         AnimatedVisibility(
-            visible = gestureHudText != null && !holdFastForwardActive,
+            visible = gestureHud != null && !holdFastForwardActive,
             enter = if (reducedMotion) EnterTransition.None else (scaleIn(initialScale = 0.88f, animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium)) + fadeIn(tween(120))),
-            exit = ExitTransition.None,
+            exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(160)),
             modifier = Modifier.align(Alignment.Center)
         ) {
-
+            val hud = lastGestureHud ?: return@AnimatedVisibility
             Box(
                 modifier = Modifier
                     .playerGlass(RoundedCornerShape(24.dp))
@@ -891,29 +900,29 @@ fun PlayerScreen(
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    gestureHudIcon?.let { icon ->
+                    hud.icon?.let { icon ->
                         Icon(
                             imageVector = icon,
                             contentDescription = null,
-                            tint = if (gestureHudIsBoost) ExcavPalette.Yellow else ExcavPalette.Blue,
+                            tint = if (hud.isBoost) ExcavPalette.Yellow else ExcavPalette.Blue,
                             modifier = Modifier.size(hudIconSize)
                         )
                         Spacer(Modifier.height(if (isVeryCompact) 4.dp else 8.dp))
                     }
                     Text(
-                        text = gestureHudText.orEmpty(),
+                        text = hud.text,
                         color = Color.White,
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold, fontSize = hudFontSize)
                     )
-                    if (gestureHudProgress > 0f) {
+                    hud.progress?.let { progress ->
                         Spacer(Modifier.height(if (isVeryCompact) 6.dp else 10.dp))
                         LinearProgressIndicator(
-                            progress = { gestureHudProgress },
+                            progress = { progress.coerceIn(0f, 1f) },
                             modifier = Modifier
                                 .width(hudProgWidth)
                                 .height(4.dp)
                                 .clip(ExcavShapes.Pill),
-                            color = if (gestureHudIsBoost) ExcavPalette.Yellow else ExcavPalette.Blue,
+                            color = if (hud.isBoost) ExcavPalette.Yellow else ExcavPalette.Blue,
                             trackColor = Color.White.copy(alpha = 0.25f)
                         )
                     }
@@ -1162,8 +1171,8 @@ fun PlayerScreen(
                         },
                         onOpenSheet = { sheet ->
                             onUserInteraction()
-                            if (sheet == PlayerSheet.EQUALIZER || sheet == PlayerSheet.SUBTITLE_CUSTOMIZATION) {
-                                if (activeSheet != PlayerSheet.EQUALIZER && activeSheet != PlayerSheet.SUBTITLE_CUSTOMIZATION) {
+                            if (sheet == PlayerSheet.EQUALIZER) {
+                                if (activeSheet != PlayerSheet.EQUALIZER) {
                                     wasPlayingBeforeSettings = state.playback.isPlaying
                                     if (state.playback.isPlaying) {
                                         vm.player.pause()
@@ -1219,9 +1228,10 @@ fun PlayerScreen(
                             onUserInteraction()
                             val next = !settings.dialogueBoostEnabled
                             vm.setDialogueBoost(next)
-                            gestureHudProgress = 0f
-                            gestureHudText = if (next) "Dialogue Boost: On" else "Dialogue Boost: Off"
-                            gestureHudIcon = Icons.Default.RecordVoiceOver
+                            gestureHud = GestureHudState(
+                                text = if (next) "Dialogue Boost: On" else "Dialogue Boost: Off",
+                                icon = Icons.Default.RecordVoiceOver
+                            )
                         },
                         isDialogueBoostActive = settings.dialogueBoostEnabled,
                         onCycleResizeMode = {
@@ -1290,8 +1300,8 @@ fun PlayerScreen(
                     maxSheetHeight = maxHeight,
                     onChangeSheet = { newSheet ->
                         onUserInteraction()
-                        if (newSheet == PlayerSheet.EQUALIZER || newSheet == PlayerSheet.SUBTITLE_CUSTOMIZATION) {
-                            if (activeSheet != PlayerSheet.EQUALIZER && activeSheet != PlayerSheet.SUBTITLE_CUSTOMIZATION) {
+                        if (newSheet == PlayerSheet.EQUALIZER) {
+                            if (activeSheet != PlayerSheet.EQUALIZER) {
                                 wasPlayingBeforeSettings = state.playback.isPlaying
                                 if (state.playback.isPlaying) {
                                     vm.player.pause()
@@ -1304,7 +1314,7 @@ fun PlayerScreen(
                         onUserInteraction()
                         val closingSheet = activeSheet
                         activeSheet = null
-                        if (closingSheet == PlayerSheet.EQUALIZER || closingSheet == PlayerSheet.SUBTITLE_CUSTOMIZATION) {
+                        if (closingSheet == PlayerSheet.EQUALIZER) {
                             if (wasPlayingBeforeSettings) {
                                 vm.player.resume()
                                 wasPlayingBeforeSettings = false
@@ -1425,7 +1435,7 @@ private fun PlayerControlsOverlay(
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = state.currentVideo?.displayName.orEmpty().ifEmpty { "Playing Media" },
+                        text = state.currentVideo?.displayTitle.orEmpty().ifEmpty { "Playing Media" },
                         color = Color.White,
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontWeight = FontWeight.Bold,
@@ -1900,7 +1910,7 @@ private fun getSheetTransformOrigin(sheet: PlayerSheet?): TransformOrigin {
     return when (sheet) {
         PlayerSheet.MORE_OPTIONS,
         PlayerSheet.EQUALIZER,
-        PlayerSheet.SUBTITLE_CUSTOMIZATION -> TransformOrigin(0.95f, 0.0f)
+        PlayerSheet.PROPERTIES -> TransformOrigin(0.95f, 0.0f)
         PlayerSheet.AUDIO -> TransformOrigin(0.80f, 0.0f)
         PlayerSheet.SUBTITLES -> TransformOrigin(0.68f, 0.0f)
         PlayerSheet.SPEED -> TransformOrigin(0.82f, 1.0f)
@@ -1915,32 +1925,34 @@ private fun SheetContainer(
     state: PlayerState,
     vm: ExcavViewModel,
     isOpen: Boolean = true,
-    maxSheetHeight: androidx.compose.ui.unit.Dp = 420.dp,
+    maxSheetHeight: Dp = 420.dp,
     onChangeSheet: (PlayerSheet) -> Unit = {},
     onDismiss: () -> Unit,
     onPickSubtitle: () -> Unit
 ) {
-    val settings by vm.userSettings.collectAsStateWithLifecycle()
-
     // Alignment and padding matching trigger button locations:
-    // Subtitles, Audio, More Options, Equalizer, Subtitle Customization -> Top bar on right (Alignment.TopEnd)
+    // Subtitles, Audio, More Options, Equalizer, Properties -> Top bar on right (Alignment.TopEnd)
     // Speed -> Bottom bar on right (Alignment.BottomEnd)
     // Chapters -> Bottom bar on left (Alignment.BottomStart)
     val alignment = when (sheet) {
         PlayerSheet.SUBTITLES, PlayerSheet.AUDIO, PlayerSheet.MORE_OPTIONS,
-        PlayerSheet.EQUALIZER, PlayerSheet.SUBTITLE_CUSTOMIZATION -> Alignment.TopEnd
+        PlayerSheet.EQUALIZER, PlayerSheet.PROPERTIES -> Alignment.TopEnd
         PlayerSheet.SPEED -> Alignment.BottomEnd
         PlayerSheet.CHAPTERS -> Alignment.BottomStart
     }
 
+    val isCompactHeight = maxSheetHeight < 360.dp
+    val topAnchorPad = if (isCompactHeight) 42.dp else 56.dp
+    val bottomAnchorPad = if (isCompactHeight) 52.dp else 76.dp
+    val edgePad = if (isCompactHeight) 10.dp else 16.dp
     val containerPadding = when (sheet) {
         PlayerSheet.SUBTITLES, PlayerSheet.AUDIO, PlayerSheet.MORE_OPTIONS,
-        PlayerSheet.EQUALIZER, PlayerSheet.SUBTITLE_CUSTOMIZATION -> PaddingValues(top = 56.dp, end = 16.dp, bottom = 16.dp, start = 16.dp)
-        PlayerSheet.SPEED -> PaddingValues(bottom = 76.dp, end = 16.dp, top = 16.dp, start = 16.dp)
-        PlayerSheet.CHAPTERS -> PaddingValues(bottom = 76.dp, start = 16.dp, top = 16.dp, end = 16.dp)
+        PlayerSheet.EQUALIZER, PlayerSheet.PROPERTIES -> PaddingValues(top = topAnchorPad, end = edgePad, bottom = edgePad, start = edgePad)
+        PlayerSheet.SPEED -> PaddingValues(bottom = bottomAnchorPad, end = edgePad, top = edgePad, start = edgePad)
+        PlayerSheet.CHAPTERS -> PaddingValues(bottom = bottomAnchorPad, start = edgePad, top = edgePad, end = edgePad)
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .clickable(
@@ -1952,6 +1964,19 @@ private fun SheetContainer(
             .padding(containerPadding),
         contentAlignment = alignment
     ) {
+        val availableWidth = maxWidth
+        val availableHeight = maxHeight
+        val targetMaxWidth = when (sheet) {
+            PlayerSheet.SUBTITLES -> 400.dp
+            PlayerSheet.CHAPTERS -> 380.dp
+            PlayerSheet.AUDIO -> 340.dp
+            PlayerSheet.SPEED -> 320.dp
+            PlayerSheet.MORE_OPTIONS -> 300.dp
+            PlayerSheet.EQUALIZER -> 400.dp
+            PlayerSheet.PROPERTIES -> 380.dp
+        }.coerceAtMost(availableWidth)
+        val targetMinWidth = 220.dp.coerceAtMost(targetMaxWidth)
+
         val reducedMotion = rememberSystemReducedMotion()
         AnimatedVisibility(
             visible = isOpen,
@@ -1984,19 +2009,8 @@ private fun SheetContainer(
                         indication = null,
                         enabled = false
                     ) {}
-                    .widthIn(
-                        min = 280.dp,
-                        max = when (sheet) {
-                            PlayerSheet.SUBTITLES -> 400.dp
-                            PlayerSheet.CHAPTERS -> 380.dp
-                            PlayerSheet.AUDIO -> 340.dp
-                            PlayerSheet.SPEED -> 320.dp
-                            PlayerSheet.MORE_OPTIONS -> 300.dp
-                            PlayerSheet.EQUALIZER -> 400.dp
-                            PlayerSheet.SUBTITLE_CUSTOMIZATION -> 380.dp
-                        }
-                    )
-                    .heightIn(max = (maxSheetHeight * 0.88f).coerceAtLeast(200.dp))
+                    .widthIn(min = targetMinWidth, max = targetMaxWidth)
+                    .heightIn(max = availableHeight.coerceAtLeast(120.dp))
                     .clip(RoundedCornerShape(22.dp))
                     .playerGlass(
                         shape = RoundedCornerShape(22.dp),
@@ -2008,7 +2022,7 @@ private fun SheetContainer(
                     transitionSpec = {
                         if (reducedMotion) {
                             EnterTransition.None togetherWith ExitTransition.None
-                        } else if (targetState == PlayerSheet.EQUALIZER || targetState == PlayerSheet.SUBTITLE_CUSTOMIZATION) {
+                        } else if (targetState == PlayerSheet.EQUALIZER || targetState == PlayerSheet.PROPERTIES) {
                             (slideInHorizontally { it / 3 } + fadeIn(animationSpec = tween(180)))
                                 .togetherWith(slideOutHorizontally { -it / 3 } + fadeOut(animationSpec = tween(140)))
                         } else {
@@ -2044,8 +2058,7 @@ private fun SheetContainer(
                             )
                             PlayerSheet.MORE_OPTIONS -> MoreOptionsSheet(
                                 onOpenEqualizer = { onChangeSheet(PlayerSheet.EQUALIZER) },
-                                onOpenSubtitleCustomization = { onChangeSheet(PlayerSheet.SUBTITLE_CUSTOMIZATION) },
-                                onDismiss = onDismiss
+                                onOpenProperties = { onChangeSheet(PlayerSheet.PROPERTIES) }
                             )
                             PlayerSheet.EQUALIZER -> EqualizerSheet(
                                 equalizerState = state.equalizerState,
@@ -2055,13 +2068,11 @@ private fun SheetContainer(
                                 },
                                 onDismiss = onDismiss
                             )
-                            PlayerSheet.SUBTITLE_CUSTOMIZATION -> SubtitleCustomizationSheet(
-                                settings = settings,
-                                vm = vm,
+                            PlayerSheet.PROPERTIES -> PropertiesSheet(
+                                video = state.currentVideo,
                                 onBack = {
                                     onChangeSheet(PlayerSheet.MORE_OPTIONS)
-                                },
-                                onDismiss = onDismiss
+                                }
                             )
                         }
                     }
@@ -3363,8 +3374,7 @@ private fun Context.findActivity(): Activity? {
 @Composable
 private fun MoreOptionsSheet(
     onOpenEqualizer: () -> Unit,
-    onOpenSubtitleCustomization: () -> Unit,
-    onDismiss: () -> Unit
+    onOpenProperties: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -3378,9 +3388,66 @@ private fun MoreOptionsSheet(
         )
 
         MoreOptionItem(
-            title = "Subtitle Customization",
-            onClick = onOpenSubtitleCustomization
+            title = "Properties",
+            onClick = onOpenProperties
         )
+    }
+}
+
+@Composable
+private fun PropertiesSheet(
+    video: Video?,
+    onBack: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 14.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.size(28.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    tint = ExcavPalette.Text,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "Properties",
+                color = ExcavPalette.Text,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+            )
+        }
+
+        if (video != null) {
+            VideoPropertiesList(
+                video = video,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 2.dp)
+            )
+        } else {
+            Text(
+                text = "No video loaded",
+                color = ExcavPalette.TextMuted,
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
     }
 }
 
@@ -3513,6 +3580,9 @@ private fun EqualizerSheet(
         val reducedMotion = rememberSystemReducedMotion()
         AnimatedContent(
             targetState = selectedPreset,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false),
             transitionSpec = {
                 if (reducedMotion) {
                     EnterTransition.None togetherWith ExitTransition.None
@@ -3837,366 +3907,68 @@ private fun EqBadge(
 }
 
 // -----------------------------------------------------------------------------------------
-// Subtitle Customization Sheet
+// Subtitle Style Application
 // -----------------------------------------------------------------------------------------
-@Composable
-private fun SubtitleCustomizationSheet(
-    settings: UserSettings,
-    vm: ExcavViewModel,
-    onBack: () -> Unit,
-    onDismiss: () -> Unit
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun applySubtitleStyles(
+    subtitleView: androidx.media3.ui.SubtitleView?,
+    settings: UserSettings
 ) {
-    val colors = remember {
-        listOf(
-            "White" to Color(0xFFFFFFFF),
-            "Yellow" to Color(0xFFFFE066),
-            "Cyan" to Color(0xFF00E5FF),
-            "Green" to Color(0xFF69F0AE),
-            "Amber" to Color(0xFFFFAB40),
-            "Pink" to Color(0xFFFF4081)
-        )
-    }
-    val sizes = remember { listOf("Small", "Normal", "Large", "Extra Large") }
-    val styles = remember {
-        listOf(
-            "Border" to "Border",
-            "Background" to "Background",
-            "None" to "None"
-        )
-    }
+    subtitleView?.apply {
+        setViewType(androidx.media3.ui.SubtitleView.VIEW_TYPE_CANVAS)
+        setApplyEmbeddedStyles(false)
+        setApplyEmbeddedFontSizes(false)
+        setBottomPaddingFraction(0.08f)
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp)
-    ) {
-        // Header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier.size(28.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = ExcavPalette.Text,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = "Subtitle Style",
-                color = ExcavPalette.Text,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
-                )
+        val fgColor = when (settings.subtitleTextColor) {
+            "Yellow" -> android.graphics.Color.parseColor("#FFE066")
+            "Cyan" -> android.graphics.Color.parseColor("#00E5FF")
+            "Green" -> android.graphics.Color.parseColor("#69F0AE")
+            "Amber" -> android.graphics.Color.parseColor("#FFAB40")
+            "Pink" -> android.graphics.Color.parseColor("#FF4081")
+            else -> android.graphics.Color.WHITE
+        }
+
+        val (bgColor, edgeType, edgeColor) = when (settings.subtitleBackgroundStyle) {
+            "Background" -> Triple(
+                android.graphics.Color.BLACK,
+                androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_NONE,
+                android.graphics.Color.TRANSPARENT
+            )
+            "Both" -> Triple(
+                android.graphics.Color.BLACK,
+                androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                android.graphics.Color.BLACK
+            )
+            "None" -> Triple(
+                android.graphics.Color.TRANSPARENT,
+                androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_NONE,
+                android.graphics.Color.TRANSPARENT
+            )
+            else -> Triple(
+                android.graphics.Color.TRANSPARENT,
+                androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                android.graphics.Color.BLACK
             )
         }
 
-        // Live Subtitle Preview Box
-        val previewFgColor = when (settings.subtitleTextColor) {
-            "Yellow" -> Color(0xFFFFE066)
-            "Cyan" -> Color(0xFF00E5FF)
-            "Green" -> Color(0xFF69F0AE)
-            "Amber" -> Color(0xFFFFAB40)
-            "Pink" -> Color(0xFFFF4081)
-            else -> Color.White
-        }
-        val previewFontSize = when (settings.subtitleTextSize) {
-            "Small" -> 13.sp
-            "Large" -> 19.sp
-            "Extra Large" -> 22.sp
-            else -> 16.sp
-        }
-        val hasBg = settings.subtitleBackgroundStyle == "Background" || settings.subtitleBackgroundStyle == "Both"
-        val hasBorder = settings.subtitleBackgroundStyle == "Border" || settings.subtitleBackgroundStyle == "Both" || settings.subtitleBackgroundStyle == "Outline"
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(84.dp)
-                .clip(ExcavShapes.CardInner)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(ExcavPalette.SurfaceCardHighlight, ExcavPalette.SurfaceCard)
-                    )
-                )
-                .border(1.dp, Color.White.copy(alpha = 0.12f), ExcavShapes.CardInner),
-            contentAlignment = Alignment.Center
-        ) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .then(
-                        if (hasBg) Modifier.background(Color.Black.copy(alpha = 0.95f)).padding(horizontal = 8.dp, vertical = 2.dp)
-                        else Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                    )
-            ) {
-                Text(
-                    text = "ExcavPlayer Subtitle Preview",
-                    color = previewFgColor,
-                    style = MaterialTheme.typography.bodyLarge.copy(
-                        fontSize = previewFontSize,
-                        fontWeight = FontWeight.Bold,
-                        shadow = if (hasBorder) androidx.compose.ui.graphics.Shadow(
-                            color = Color.Black,
-                            offset = androidx.compose.ui.geometry.Offset(1.5f, 1.5f),
-                            blurRadius = 3f
-                        ) else null
-                    ),
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    softWrap = false
-                )
-            }
-        }
-
-        Spacer(Modifier.height(14.dp))
-
-        // Color Section
-        Text(
-            text = "SUBTITLE COLOR",
-            color = ExcavPalette.TextMuted,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.Bold,
-                fontSize = 11.sp,
-                letterSpacing = 0.5.sp
-            )
+        val captionStyle = androidx.media3.ui.CaptionStyleCompat(
+            fgColor,
+            bgColor,
+            android.graphics.Color.TRANSPARENT,
+            edgeType,
+            edgeColor,
+            null
         )
-        Spacer(Modifier.height(8.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            colors.forEach { (colorName, colorVal) ->
-                val isSelected = settings.subtitleTextColor.equals(colorName, ignoreCase = true)
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(colorVal)
-                        .border(
-                            width = if (isSelected) 2.5.dp else 1.dp,
-                            color = if (isSelected) ExcavPalette.Primary else Color.White.copy(alpha = 0.25f),
-                            shape = CircleShape
-                        )
-                        .clickable { vm.setSubtitleTextColor(colorName) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (isSelected) {
-                        Icon(
-                            imageVector = Icons.Default.Check,
-                            contentDescription = null,
-                            tint = if (colorName == "White" || colorName == "Yellow" || colorName == "Cyan" || colorName == "Green") Color.Black else Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
+        setStyle(captionStyle)
+
+        val sizeFraction = when (settings.subtitleTextSize) {
+            "Small" -> 0.040f
+            "Large" -> 0.068f
+            "Extra Large" -> 0.084f
+            else -> 0.0533f
         }
-
-        Spacer(Modifier.height(16.dp))
-
-        // Text Size Section
-        Text(
-            text = "SUBTITLE SIZE",
-            color = ExcavPalette.TextMuted,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.Bold,
-                fontSize = 11.sp,
-                letterSpacing = 0.5.sp
-            )
-        )
-        Spacer(Modifier.height(8.dp))
-        val sizeIndex = sizes.indexOfFirst { it.equals(settings.subtitleTextSize, ignoreCase = true) }.coerceAtLeast(1)
-        SegmentedAnimatedPillBar(
-            options = sizes,
-            selectedIndex = sizeIndex,
-            onSelectIndex = { index ->
-                vm.setSubtitleTextSize(sizes[index])
-            },
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Spacer(Modifier.height(16.dp))
-
-        // Border & Background Style Section
-        Text(
-            text = "BORDER & BACKGROUND",
-            color = ExcavPalette.TextMuted,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.Bold,
-                fontSize = 11.sp,
-                letterSpacing = 0.5.sp
-            )
-        )
-        Spacer(Modifier.height(8.dp))
-        val currentStyle = if (settings.subtitleBackgroundStyle.equals("Outline", ignoreCase = true) || settings.subtitleBackgroundStyle.equals("Both", ignoreCase = true)) "Border" else settings.subtitleBackgroundStyle
-        val styleIndex = styles.indexOfFirst { it.first.equals(currentStyle, ignoreCase = true) }.coerceAtLeast(0)
-        SegmentedAnimatedPillBar(
-            options = styles.map { it.second },
-            selectedIndex = styleIndex,
-            onSelectIndex = { index ->
-                vm.setSubtitleBackgroundStyle(styles[index].first)
-            },
-            modifier = Modifier.fillMaxWidth()
-        )
-    }
-}
-
-// -----------------------------------------------------------------------------------------
-// Segmented Animated Pill Bar (Bouncy Spring Highlight matching Tracks / Presets)
-// -----------------------------------------------------------------------------------------
-@Composable
-private fun SegmentedAnimatedPillBar(
-    options: List<String>,
-    selectedIndex: Int,
-    onSelectIndex: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-    compact: Boolean = false,
-    bouncy: Boolean = true
-) {
-    val reducedMotion = rememberSystemReducedMotion()
-    val targetOffsetFraction by animateFloatAsState(
-        targetValue = selectedIndex.toFloat(),
-        animationSpec = if (reducedMotion) {
-            snap()
-        } else if (bouncy) {
-            spring(
-                dampingRatio = Spring.DampingRatioLowBouncy,
-                stiffness = Spring.StiffnessMedium
-            )
-        } else {
-            spring(
-                dampingRatio = 0.75f,
-                stiffness = Spring.StiffnessMedium
-            )
-        },
-        label = "segmentedPillOffset"
-    )
-
-    Box(
-        modifier = modifier
-            .clip(ExcavShapes.Pill)
-            .background(ExcavPalette.SurfaceCard.copy(alpha = if (compact) 0.85f else 0.65f))
-            .border(1.dp, ExcavPalette.LineSubtle, ExcavShapes.Pill)
-            .padding(3.dp),
-        propagateMinConstraints = true
-    ) {
-        Layout(
-            content = {
-                // Animated Highlight Pill Background with spring glide (neutral gray surface highlight)
-                Box(
-                    modifier = Modifier
-                        .clip(ExcavShapes.Pill)
-                        .background(Color.White.copy(alpha = 0.16f))
-                        .border(0.5.dp, Color.White.copy(alpha = 0.25f), ExcavShapes.Pill)
-                )
-                // Segment items
-                options.forEachIndexed { index, label ->
-                    val isSelected = selectedIndex == index
-                    Box(
-                        modifier = Modifier
-                            .clip(ExcavShapes.Pill)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) { onSelectIndex(index) }
-                            .defaultMinSize(minHeight = if (compact) 28.dp else 36.dp)
-                            .padding(
-                                horizontal = if (compact || options.size >= 4) 10.dp else 8.dp,
-                                vertical = if (compact) 5.dp else 8.dp
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        var fontSize by remember(label, options.size, compact) {
-                            val initial = when {
-                                compact -> 11.sp
-                                options.size >= 4 -> 11.sp
-                                else -> 12.sp
-                            }
-                            mutableStateOf(initial)
-                        }
-
-                        Text(
-                            text = label,
-                            color = if (isSelected) Color.White else ExcavPalette.TextMuted,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                fontSize = fontSize,
-                                letterSpacing = (-0.2).sp
-                            ),
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center,
-                            onTextLayout = { textLayoutResult ->
-                                if (textLayoutResult.hasVisualOverflow && fontSize.value > 8f) {
-                                    fontSize = (fontSize.value - 0.5f).sp
-                                }
-                            }
-                        )
-                    }
-                }
-            }
-        ) { measurables, constraints ->
-            val indicatorMeasurable = measurables[0]
-            val tabMeasurables = measurables.drop(1)
-            val tabCount = tabMeasurables.size.coerceAtLeast(1)
-            val fillFullWidth = constraints.hasFixedWidth ||
-                (constraints.hasBoundedWidth && constraints.minWidth == constraints.maxWidth)
-            val maxTabBudget = if (constraints.hasBoundedWidth) constraints.maxWidth / tabCount else Int.MAX_VALUE
-            val layoutWidth = if (fillFullWidth) {
-                constraints.maxWidth
-            } else {
-                val naturalMax = tabMeasurables.maxOfOrNull {
-                    it.maxIntrinsicWidth(constraints.maxHeight).coerceAtMost(maxTabBudget)
-                } ?: 0
-                val base = naturalMax.coerceAtLeast(constraints.minWidth / tabCount)
-                (base * tabCount).coerceIn(
-                    constraints.minWidth,
-                    if (constraints.hasBoundedWidth) constraints.maxWidth else Int.MAX_VALUE
-                )
-            }
-            val slotStarts = IntArray(tabCount + 1) { i -> (i * layoutWidth) / tabCount }
-
-            val tabPlaceables = tabMeasurables.mapIndexed { i, measurable ->
-                val slotWidth = slotStarts[i + 1] - slotStarts[i]
-                measurable.measure(
-                    androidx.compose.ui.unit.Constraints(
-                        minWidth = slotWidth,
-                        maxWidth = slotWidth,
-                        minHeight = 0,
-                        maxHeight = constraints.maxHeight
-                    )
-                )
-            }
-            val maxHeight = tabPlaceables.maxOfOrNull { it.height } ?: 0
-
-            val avgTabWidth = layoutWidth.toFloat() / tabCount
-            val indicatorStart = (targetOffsetFraction * avgTabWidth).roundToInt()
-            val indicatorEnd = ((targetOffsetFraction + 1f) * avgTabWidth).roundToInt()
-            val indicatorWidth = (indicatorEnd - indicatorStart).coerceAtLeast(1)
-
-            val indicatorPlaceable = indicatorMeasurable.measure(
-                androidx.compose.ui.unit.Constraints.fixed(indicatorWidth, maxHeight)
-            )
-
-            layout(layoutWidth, maxHeight) {
-                indicatorPlaceable.placeRelative(indicatorStart, 0)
-                tabPlaceables.forEachIndexed { i, placeable ->
-                    placeable.placeRelative(slotStarts[i], 0)
-                }
-            }
-        }
+        setFractionalTextSize(sizeFraction)
     }
 }
 

@@ -18,6 +18,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -111,7 +112,7 @@ class OpenSubtitlesV3Provider @Inject constructor(
         var imdbCandidates: List<String> = emptyList()
         if (imdbLookupOverrideForTest != null) {
             val url = "https://v2.sg.media-imdb.com/suggestion/titles/$firstChar/$encodedTitle.json"
-            val suggestBody = runCatching { imdbLookupOverrideForTest?.invoke(url) }.getOrNull()
+            val suggestBody = imdbLookupOverrideForTest?.invoke(url)
             imdbCandidates = parseImdbSuggestions(suggestBody, preferSeries = isEpisodeQuery)
         } else {
             val strippedYear = titleOnly.replace(Regex("""\s+(?:19\d{2}|20\d{2})$"""), "").trim()
@@ -126,7 +127,7 @@ class OpenSubtitlesV3Provider @Inject constructor(
                             connectTimeoutMs = 4_500,
                             readTimeoutMs = 5_500
                         )
-                    }.getOrNull()?.let { parseImdbSuggestions(it, preferSeries = isEpisodeQuery) }.orEmpty()
+                    }.map { parseImdbSuggestions(it, preferSeries = isEpisodeQuery) }
                 }
                 val strippedSuggestDef = if (strippedYear.isNotBlank() && strippedYear != titleOnly) {
                     val altChar = strippedYear.firstOrNull { it.isLetterOrDigit() }?.lowercaseChar() ?: 'a'
@@ -139,7 +140,7 @@ class OpenSubtitlesV3Provider @Inject constructor(
                                 connectTimeoutMs = 4_500,
                                 readTimeoutMs = 5_500
                             )
-                        }.getOrNull()?.let { parseImdbSuggestions(it, preferSeries = isEpisodeQuery) }.orEmpty()
+                        }.map { parseImdbSuggestions(it, preferSeries = isEpisodeQuery) }
                     }
                 } else null
                 val cinemetaDef = async {
@@ -150,12 +151,26 @@ class OpenSubtitlesV3Provider @Inject constructor(
                             connectTimeoutMs = 4_500,
                             readTimeoutMs = 5_500
                         )
-                    }.getOrNull()?.let { parseCinemetaSuggestions(it) }.orEmpty()
+                    }.map { parseCinemetaSuggestions(it) }
                 }
 
-                primarySuggestDef.await()
-                    .ifEmpty { strippedSuggestDef?.await().orEmpty() }
-                    .ifEmpty { cinemetaDef.await() }
+                val results = listOfNotNull(
+                    primarySuggestDef.await(),
+                    strippedSuggestDef?.await(),
+                    cinemetaDef.await()
+                )
+                val firstIds = results.firstNotNullOfOrNull { res ->
+                    res.getOrNull()?.takeIf { it.isNotEmpty() }
+                }
+                if (firstIds != null) {
+                    firstIds
+                } else {
+                    if (results.all { it.isFailure }) {
+                        val ioErr = results.firstNotNullOfOrNull { it.exceptionOrNull() as? IOException }
+                        if (ioErr != null) throw ioErr
+                    }
+                    emptyList()
+                }
             }
         }
 

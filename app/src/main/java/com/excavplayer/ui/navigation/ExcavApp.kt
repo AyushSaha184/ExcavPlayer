@@ -10,7 +10,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -483,14 +482,8 @@ fun BottomDock(
 
     val dockSpring = remember {
         spring<Float>(
-            dampingRatio = 0.72f,
-            stiffness = 320f
-        )
-    }
-    val dockDpSpring = remember {
-        spring<androidx.compose.ui.unit.Dp>(
-            dampingRatio = 0.72f,
-            stiffness = 320f
+            dampingRatio = 0.88f,
+            stiffness = 380f
         )
     }
 
@@ -508,15 +501,14 @@ fun BottomDock(
         label = "dockCollapse"
     )
 
+    val effectiveAudio = audioActiveProgress.coerceIn(0f, 1f)
+    val effectiveCollapse = collapseProgress.coerceIn(0f, 1f)
+
     val barHeight = 62.dp
     val circleButtonSize = 62.dp
     val spacing = 8.dp
 
-    val totalDockHeight by animateDpAsState(
-        targetValue = if (isBackgroundAudioActive && !isCollapsed) (barHeight * 2f + spacing) else barHeight,
-        animationSpec = if (reducedMotion) snap() else dockDpSpring,
-        label = "dockTotalHeight"
-    )
+    val totalDockHeight = lerp(barHeight, barHeight * 2f + spacing, effectiveAudio * (1f - effectiveCollapse))
 
     Box(
         modifier = modifier
@@ -533,25 +525,25 @@ fun BottomDock(
             val searchWidth = circleButtonSize
             val expandedNavbarWidth = (totalWidth - searchWidth - spacing).coerceAtLeast(circleButtonSize)
             val collapsedNavbarWidth = circleButtonSize
-            val currentNavbarWidth = lerp(expandedNavbarWidth, collapsedNavbarWidth, collapseProgress)
+            val currentNavbarWidth = lerp(expandedNavbarWidth, collapsedNavbarWidth, effectiveCollapse)
 
             val collapsedPillWidth = (totalWidth - collapsedNavbarWidth - searchWidth - spacing * 2f).coerceAtLeast(0.dp)
             val expandedPillWidth = totalWidth
-            val currentPillWidth = lerp(expandedPillWidth, collapsedPillWidth, collapseProgress)
+            val currentPillWidth = lerp(expandedPillWidth, collapsedPillWidth, effectiveCollapse)
 
-            val currentPillOffsetX = lerp(0.dp, collapsedNavbarWidth + spacing, collapseProgress)
-            val expandedOffsetY = lerp(0.dp, barHeight + spacing, audioActiveProgress)
-            val bottomRowOffsetY = lerp(expandedOffsetY, 0.dp, collapseProgress)
+            val currentPillOffsetX = lerp(0.dp, collapsedNavbarWidth + spacing, effectiveCollapse)
+            val expandedOffsetY = lerp(0.dp, barHeight + spacing, effectiveAudio)
+            val bottomRowOffsetY = lerp(expandedOffsetY, 0.dp, effectiveCollapse)
 
             // 1. Background Play Pill (resting directly on top of navbar, slides down between Home and Search on scroll)
-            if (audioActiveProgress > 0.01f && currentPillWidth > 0.dp) {
+            if (effectiveAudio > 0.01f && currentPillWidth > 0.dp) {
                 Box(
                     modifier = Modifier
                         .offset(x = currentPillOffsetX, y = 0.dp)
                         .width(currentPillWidth)
                         .height(barHeight)
                         .graphicsLayer {
-                            alpha = audioActiveProgress.coerceIn(0f, 1f)
+                            alpha = effectiveAudio
                         }
                 ) {
                     BackgroundPlayPill(
@@ -569,11 +561,11 @@ fun BottomDock(
                     .width(currentNavbarWidth)
                     .height(barHeight)
             ) {
-                val isCompact = collapseProgress > 0.6f
                 BottomNav(
                     selected = tab,
                     onSelect = onSelectTab,
-                    isCompact = isCompact,
+                    isCompact = effectiveCollapse > 0.5f,
+                    collapseFraction = effectiveCollapse,
                     onExpandRequest = {
                         onSelectTab(MainTab.HOME)
                         isDockManuallyExpanded = true
@@ -1031,7 +1023,7 @@ fun BackgroundPlayPill(
                 verticalArrangement = Arrangement.Center
             ) {
                 Text(
-                    text = currentVideo.displayName,
+                    text = currentVideo.displayTitle,
                     color = Color.White,
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontWeight = FontWeight.SemiBold,

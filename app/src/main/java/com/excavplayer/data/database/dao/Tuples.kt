@@ -21,3 +21,8 @@ data class IdUriTuple(
     @ColumnInfo(name = "id") val id: String,
     @ColumnInfo(name = "uri") val uri: String
 )
+
+data class IdNameTuple(
+    @ColumnInfo(name = "id") val id: String,
+    @ColumnInfo(name = "display_name") val displayName: String
+)

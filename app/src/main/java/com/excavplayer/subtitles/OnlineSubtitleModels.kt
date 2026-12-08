@@ -68,6 +68,16 @@ private val JUNK_TOKEN_PATTERNS = listOf(
 private val TRAILING_GROUP_REGEX = Regex("""-[A-Za-z0-9._]{2,22}$""")
 
 /**
+ * Returns the clean display title for a video filename:
+ * movie title + year, or series/anime name + `SxxEyy`, falling back to the raw name if empty.
+ */
+fun formatDisplayTitle(rawName: String): String {
+    val trimmed = rawName.trim()
+    if (trimmed.isEmpty()) return rawName
+    return cleanVideoTitleForSubtitles(trimmed).formatted.ifBlank { trimmed }
+}
+
+/**
  * Strips technical release metadata (resolution, codecs, audio channels, HDR/source flags, site/group tags)
  * while preserving the video title + release year (for movies) or series name + `SxxEyy` (for series/anime).
  */

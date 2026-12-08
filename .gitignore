@@ -37,6 +37,7 @@ android/
 
 # Project files
 /graphify-out
+.agents/
 
 # OS
 .DS_Store

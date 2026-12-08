@@ -2,6 +2,9 @@ package com.excavplayer.database
 
 import android.content.Context
 import androidx.room.Room
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import com.google.common.truth.Truth.assertThat
 import com.excavplayer.data.database.ExcavDatabase
@@ -9,6 +12,8 @@ import com.excavplayer.data.database.dao.PlaybackDao
 import com.excavplayer.data.database.dao.VideoDao
 import com.excavplayer.data.database.entity.PlaybackEntity
 import com.excavplayer.data.database.entity.VideoEntity
+import com.excavplayer.data.database.mapper.toDomain
+import com.excavplayer.subtitles.formatDisplayTitle
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -239,5 +244,65 @@ class RoomDatabaseTest {
         videoDao.undismissFromContinueWatching("v1")
         assertThat(videoDao.observeContinueWatching(0.95f).first().map { it.video.id })
             .containsExactly("v1")
+    }
+
+    @Test
+    fun `cleanedTitle backfills missing rows and updates on renameVideo`() = runBlocking {
+        val missing = createVideoEntity("v_missing", "Dune.Part.Two.2024.1080p.WEB-DL.mkv")
+            .copy(cleanedTitle = "")
+        val present = createVideoEntity("v_present", "Dark.S01E01.1080p.mkv")
+            .copy(cleanedTitle = "Dark S01E01")
+        videoDao.insertVideos(listOf(missing, present))
+
+        val toBackfill = videoDao.getVideosMissingCleanedTitle()
+        assertThat(toBackfill.map { it.id }).containsExactly("v_missing")
+
+        videoDao.updateCleanedTitle("v_missing", formatDisplayTitle(toBackfill.first().displayName))
+        assertThat(videoDao.getVideosMissingCleanedTitle()).isEmpty()
+        assertThat(videoDao.getVideoById("v_missing")?.video?.cleanedTitle).isEqualTo("Dune Part Two 2024")
+
+        val renamedRaw = "Inception.2010.2160p.BluRay.x265.mkv"
+        videoDao.renameVideo("v_missing", renamedRaw, formatDisplayTitle(renamedRaw))
+        val updated = videoDao.getVideoById("v_missing")?.video
+        assertThat(updated?.displayName).isEqualTo(renamedRaw)
+        assertThat(updated?.cleanedTitle).isEqualTo("Inception 2010")
+    }
+
+    @Test
+    fun `migration 11 to 12 adds cleaned_title column preserving existing rows`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(null)
+                .callback(object : SupportSQLiteOpenHelper.Callback(11) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        db.execSQL("CREATE TABLE `videos` (`id` TEXT NOT NULL PRIMARY KEY, `display_name` TEXT NOT NULL)")
+                        db.execSQL("INSERT INTO `videos` (`id`, `display_name`) VALUES ('v1', 'Movie.2020.mkv')")
+                    }
+
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+        helper.use {
+            val db = it.writableDatabase
+            ExcavDatabase.MIGRATION_11_12.migrate(db)
+            db.query("SELECT id, display_name, cleaned_title FROM videos WHERE id = 'v1'").use { cursor ->
+                assertThat(cursor.moveToFirst()).isTrue()
+                assertThat(cursor.getString(1)).isEqualTo("Movie.2020.mkv")
+                assertThat(cursor.getString(2)).isEqualTo("")
+            }
+        }
+    }
+
+    @Test
+    fun `EntityMappers toDomain computes fallback cleanedTitle and preserves populated value`() {
+        val uncached = createVideoEntity("v1", "The.Batman.2022.1080p.mkv").copy(cleanedTitle = "").toDomain()
+        assertThat(uncached.cleanedTitle).isEqualTo("The Batman 2022")
+        assertThat(uncached.displayTitle).isEqualTo("The Batman 2022")
+
+        val cached = createVideoEntity("v2", "ignored.mkv").copy(cleanedTitle = "Custom Cached").toDomain()
+        assertThat(cached.cleanedTitle).isEqualTo("Custom Cached")
+        assertThat(cached.displayTitle).isEqualTo("Custom Cached")
     }
 }

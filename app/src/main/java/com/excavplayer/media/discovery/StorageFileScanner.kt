@@ -12,6 +12,7 @@ import com.excavplayer.data.database.entity.VideoEntity
 import com.excavplayer.domain.derivation.LibraryDerivation
 import com.excavplayer.domain.model.MediaAvailability
 import com.excavplayer.domain.model.MediaSourceType
+import com.excavplayer.subtitles.formatDisplayTitle
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.util.UUID
@@ -205,7 +206,8 @@ class StorageFileScanner @Inject constructor(
             relativePath = relativePath,
             sourceType = MediaSourceType.LOCAL_MEDIASTORE.name,
             availability = MediaAvailability.AVAILABLE.name,
-            lastScannedTimestamp = System.currentTimeMillis()
+            lastScannedTimestamp = System.currentTimeMillis(),
+            cleanedTitle = formatDisplayTitle(file.name)
         )
     }
 

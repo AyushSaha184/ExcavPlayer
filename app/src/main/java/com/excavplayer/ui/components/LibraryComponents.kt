@@ -76,14 +76,15 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.animation.core.snap
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Constraints
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -577,9 +578,110 @@ fun BottomNav(
     onSelect: (MainTab) -> Unit,
     modifier: Modifier = Modifier,
     isCompact: Boolean = false,
+    collapseFraction: Float = if (isCompact) 1f else 0f,
     onExpandRequest: (() -> Unit)? = null
 ) {
     val pillShape = remember { RoundedCornerShape(percent = 50) }
+    val density = LocalDensity.current
+    val entries = MainTab.entries
+    val n = entries.size
+    val selectedIndex = entries.indexOf(selected).coerceAtLeast(0)
+    val gapPx = with(density) { 4.dp.toPx() }
+    val reducedMotion = rememberSystemReducedMotion()
+
+    // Track 3-spring physics in normalized tab units (0..n-1) so width changes during
+    // dock collapse/expand never cancel or restart the spring animation.
+    var animatedTabPos by remember { mutableFloatStateOf(selectedIndex.toFloat()) }
+    var liftX by remember { mutableFloatStateOf(0f) }
+    var liftY by remember { mutableFloatStateOf(0f) }
+    var materialPresence by remember { mutableFloatStateOf(0f) }
+    var isInitialized by remember { mutableStateOf(false) }
+
+    LaunchedEffect(selectedIndex, reducedMotion) {
+        if (!isInitialized || reducedMotion) {
+            animatedTabPos = selectedIndex.toFloat()
+            liftX = 0f
+            liftY = 0f
+            materialPresence = 0f
+            isInitialized = true
+            return@LaunchedEffect
+        }
+
+        var travelPos = animatedTabPos.toDouble()
+        var travelVel = 0.0
+        val travelTarget = selectedIndex.toDouble()
+        val travelFrom = travelPos
+        var lifted = true
+        var liftXPos = liftX.toDouble()
+        var liftXVel = 0.0
+        var liftYPos = liftY.toDouble()
+        var liftYVel = 0.0
+        var materialPos = materialPresence.toDouble()
+        var materialVel = 0.0
+
+        var lastTime = -1L
+        while (true) {
+            val now = withFrameNanos { it }
+            val dt = if (lastTime < 0L) 0.016 else ((now - lastTime) / 1e9).coerceIn(0.001, 0.05)
+            lastTime = now
+
+            // 1) Travel Spring
+            val (nextTravel, nextTravelVel) = springStep(
+                travelPos, travelVel, travelTarget, dt, TRAVEL_STIFFNESS, TRAVEL_DAMPING
+            )
+            travelPos = nextTravel
+            travelVel = nextTravelVel
+
+            val span = abs(travelTarget - travelFrom)
+            val progress = if (span < 1e-4) 1.0 else (1.0 - abs(travelTarget - travelPos) / span).coerceIn(0.0, 1.0)
+            val travelSettled = abs(travelPos - travelTarget) < 0.002 && abs(travelVel) < 0.005
+
+            // 2) Lift Release at HANDOVER_START (92% of travel)
+            if (travelSettled || progress >= HANDOVER_START) {
+                lifted = false
+            }
+            val liftTarget = if (lifted) 1.0 else 0.0
+
+            // 3) Lift Springs (X and Y with slight under-damping for organic inflation)
+            val (nextLiftX, nextLiftXVel) = springStep(
+                liftXPos, liftXVel, liftTarget, dt, LIFT_STIFFNESS, LIFT_DAMPING_X
+            )
+            liftXPos = nextLiftX
+            liftXVel = nextLiftXVel
+
+            val (nextLiftY, nextLiftYVel) = springStep(
+                liftYPos, liftYVel, liftTarget, dt, LIFT_STIFFNESS, LIFT_DAMPING_Y
+            )
+            liftYPos = nextLiftY
+            liftYVel = nextLiftYVel
+
+            // 4) Material / Presence Spring (stiff spring snapping into active glass state)
+            val (nextMat, nextMatVel) = springStep(
+                materialPos, materialVel, liftTarget, dt, MATERIAL_STIFFNESS, MATERIAL_DAMPING
+            )
+            materialPos = nextMat
+            materialVel = nextMatVel
+
+            animatedTabPos = travelPos.toFloat()
+            liftX = liftXPos.toFloat()
+            liftY = liftYPos.toFloat()
+            materialPresence = materialPos.coerceIn(0.0, 1.0).toFloat()
+
+            val liftSettled = !lifted && abs(liftXPos) < 0.001 && abs(liftYPos) < 0.001 && abs(materialPos) < 0.001
+            if (travelSettled && liftSettled) {
+                animatedTabPos = travelTarget.toFloat()
+                liftX = 0f
+                liftY = 0f
+                materialPresence = 0f
+                break
+            }
+        }
+    }
+
+    val clampedCollapse = collapseFraction.coerceIn(0f, 1f)
+    val tabsAlpha = (1f - clampedCollapse / 0.45f).coerceIn(0f, 1f)
+    val compactAlpha = ((clampedCollapse - 0.42f) / 0.45f).coerceIn(0f, 1f)
+    val tabsInteractive = clampedCollapse <= 0.5f
 
     Box(
         modifier = modifier
@@ -588,164 +690,23 @@ fun BottomNav(
             .padding(horizontal = 4.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center
     ) {
-        if (isCompact) {
-            // Compact circular state: shows single Home button
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = ripple(bounded = true, radius = 28.dp),
-                        onClick = { onExpandRequest?.invoke() }
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Home,
-                    contentDescription = "Home",
-                    tint = Color.White,
-                    modifier = Modifier.size(28.dp)
+        // Expanded 3-tab layout: measured directly from current bounds so highlight pill tracks width with 0 frame lag
+        Layout(
+            modifier = Modifier.fillMaxSize(),
+            content = {
+                // Child 0: Liquid sliding highlight indicator
+                Box(
+                    modifier = Modifier
+                        .clip(pillShape)
+                        .background(Color.White.copy(alpha = 0.16f + 0.08f * materialPresence))
+                        .border(
+                            width = (0.5f + 0.4f * materialPresence).dp,
+                            color = Color.White.copy(alpha = 0.28f + 0.16f * materialPresence),
+                            shape = pillShape
+                        )
                 )
-            }
-        } else {
-            var rowSize by remember { mutableStateOf(IntSize.Zero) }
-            val density = LocalDensity.current
-            val entries = MainTab.entries
-            val n = entries.size
-            val selectedIndex = entries.indexOf(selected).coerceAtLeast(0)
-            val gapPx = with(density) { 4.dp.toPx() }
 
-            val tabWidthPx = if (rowSize.width > 0 && n > 0) {
-                ((rowSize.width - gapPx * (n - 1)) / n).coerceAtLeast(0f)
-            } else 0f
-            val tabStepPx = if (rowSize.width > 0 && n > 0) {
-                ((rowSize.width + gapPx) / n).coerceAtLeast(0f)
-            } else 0f
-
-            val pillTargetPx = if (tabStepPx > 0f) selectedIndex * tabStepPx else 0f
-
-            var animatedPillOffset by remember { mutableFloatStateOf(0f) }
-            var liftX by remember { mutableFloatStateOf(0f) }
-            var liftY by remember { mutableFloatStateOf(0f) }
-            var materialPresence by remember { mutableFloatStateOf(0f) }
-            var isInitialized by remember { mutableStateOf(false) }
-
-            val reducedMotion = rememberSystemReducedMotion()
-            // 3-Spring Physics: 1) Travel Spring, 2) Lift Springs (X/Y), 3) Material Spring
-            LaunchedEffect(selectedIndex, tabStepPx, reducedMotion) {
-                if (tabStepPx <= 0f) return@LaunchedEffect
-
-                if (!isInitialized || reducedMotion) {
-                    animatedPillOffset = pillTargetPx
-                    liftX = 0f
-                    liftY = 0f
-                    materialPresence = 0f
-                    isInitialized = true
-                    return@LaunchedEffect
-                }
-
-                var travelPos = animatedPillOffset.toDouble()
-                var travelVel = 0.0
-                val travelTarget = pillTargetPx.toDouble()
-                val travelFrom = travelPos
-                var lifted = true
-                var liftXPos = liftX.toDouble()
-                var liftXVel = 0.0
-                var liftYPos = liftY.toDouble()
-                var liftYVel = 0.0
-                var materialPos = materialPresence.toDouble()
-                var materialVel = 0.0
-
-                var lastTime = -1L
-                while (true) {
-                    val now = withFrameNanos { it }
-                    val dt = if (lastTime < 0L) 0.016 else ((now - lastTime) / 1e9).coerceIn(0.001, 0.05)
-                    lastTime = now
-
-                    // 1) Travel Spring
-                    val (nextTravel, nextTravelVel) = springStep(
-                        travelPos, travelVel, travelTarget, dt, TRAVEL_STIFFNESS, TRAVEL_DAMPING
-                    )
-                    travelPos = nextTravel
-                    travelVel = nextTravelVel
-
-                    val span = abs(travelTarget - travelFrom)
-                    val progress = if (span < 1e-4) 1.0 else (1.0 - abs(travelTarget - travelPos) / span).coerceIn(0.0, 1.0)
-                    val travelSettled = abs(travelPos - travelTarget) < 0.2 && abs(travelVel) < 0.5
-
-                    // 2) Lift Release at HANDOVER_START (92% of travel)
-                    if (travelSettled || progress >= HANDOVER_START) {
-                        lifted = false
-                    }
-                    val liftTarget = if (lifted) 1.0 else 0.0
-
-                    // 3) Lift Springs (X and Y with slight under-damping for organic inflation)
-                    val (nextLiftX, nextLiftXVel) = springStep(
-                        liftXPos, liftXVel, liftTarget, dt, LIFT_STIFFNESS, LIFT_DAMPING_X
-                    )
-                    liftXPos = nextLiftX
-                    liftXVel = nextLiftXVel
-
-                    val (nextLiftY, nextLiftYVel) = springStep(
-                        liftYPos, liftYVel, liftTarget, dt, LIFT_STIFFNESS, LIFT_DAMPING_Y
-                    )
-                    liftYPos = nextLiftY
-                    liftYVel = nextLiftYVel
-
-                    // 4) Material / Presence Spring (stiff spring snapping into active glass state)
-                    val (nextMat, nextMatVel) = springStep(
-                        materialPos, materialVel, liftTarget, dt, MATERIAL_STIFFNESS, MATERIAL_DAMPING
-                    )
-                    materialPos = nextMat
-                    materialVel = nextMatVel
-
-                    animatedPillOffset = travelPos.toFloat()
-                    liftX = liftXPos.toFloat()
-                    liftY = liftYPos.toFloat()
-                    materialPresence = materialPos.coerceIn(0.0, 1.0).toFloat()
-
-                    val liftSettled = !lifted && abs(liftXPos) < 0.001 && abs(liftYPos) < 0.001 && abs(materialPos) < 0.001
-                    if (travelSettled && liftSettled) {
-                        animatedPillOffset = travelTarget.toFloat()
-                        liftX = 0f
-                        liftY = 0f
-                        materialPresence = 0f
-                        break
-                    }
-                }
-            }
-
-            val lag = if (tabStepPx > 0f) {
-                (abs(pillTargetPx - animatedPillOffset) / tabStepPx).coerceIn(0f, 1f)
-            } else 0f
-
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .onSizeChanged { rowSize = it }
-            ) {
-                // Liquid sliding highlight indicator with fluid stretch and squash driven by 3-spring physics
-                if (tabWidthPx > 0f) {
-                    Box(
-                        modifier = Modifier
-                            .width(with(density) { tabWidthPx.toDp() })
-                            .fillMaxHeight()
-                            .graphicsLayer {
-                                translationX = animatedPillOffset
-                                scaleX = (1f + liftX * 0.12f) * (1f + lag * BITCHORD_STRETCH)
-                                scaleY = (1f + liftY * 0.08f) * (1f - lag * BITCHORD_STRETCH * BITCHORD_SQUASH)
-                            }
-                            .clip(pillShape)
-                            .background(Color.White.copy(alpha = 0.16f + 0.08f * materialPresence))
-                            .border(
-                                width = (0.5f + 0.4f * materialPresence).dp,
-                                color = Color.White.copy(alpha = 0.28f + 0.16f * materialPresence),
-                                shape = pillShape
-                            )
-                    )
-                }
-
-                // Tabs Row
+                // Child 1: Tabs Row
                 Row(
                     modifier = Modifier.fillMaxSize(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -764,6 +725,7 @@ fun BottomNav(
                                 .weight(1f)
                                 .fillMaxHeight()
                                 .clickable(
+                                    enabled = tabsInteractive,
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
                                     onClick = { onSelect(tab) }
@@ -789,12 +751,67 @@ fun BottomNav(
                                         letterSpacing = 0.5.sp,
                                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
                                     ),
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
                     }
                 }
+            }
+        ) { measurables, constraints ->
+            val totalW = constraints.maxWidth
+            val totalH = constraints.maxHeight
+            val tabWidthPx = if (totalW > 0 && n > 0) {
+                ((totalW - gapPx * (n - 1)) / n).coerceAtLeast(0f)
+            } else 0f
+            val tabStepPx = if (totalW > 0 && n > 0) {
+                ((totalW + gapPx) / n).coerceAtLeast(0f)
+            } else 0f
+
+            val pillPlaceable = measurables[0].measure(
+                Constraints.fixed(tabWidthPx.roundToInt().coerceAtLeast(0), totalH)
+            )
+            val tabsPlaceable = measurables[1].measure(
+                Constraints.fixed(totalW, totalH)
+            )
+
+            layout(totalW, totalH) {
+                if (tabsAlpha > 0.005f) {
+                    val lag = abs(selectedIndex.toFloat() - animatedTabPos).coerceIn(0f, 1f)
+                    pillPlaceable.placeRelativeWithLayer(0, 0) {
+                        translationX = animatedTabPos * tabStepPx
+                        scaleX = (1f + liftX * 0.12f) * (1f + lag * BITCHORD_STRETCH)
+                        scaleY = (1f + liftY * 0.08f) * (1f - lag * BITCHORD_STRETCH * BITCHORD_SQUASH)
+                        alpha = tabsAlpha
+                    }
+                    tabsPlaceable.placeRelativeWithLayer(0, 0) {
+                        alpha = tabsAlpha
+                    }
+                }
+            }
+        }
+
+        // Compact circular state: fades in smoothly when collapsed next to BG play pill
+        if (compactAlpha > 0.005f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = compactAlpha }
+                    .clickable(
+                        enabled = !tabsInteractive,
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = ripple(bounded = true, radius = 28.dp),
+                        onClick = { onExpandRequest?.invoke() }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Home,
+                    contentDescription = "Home",
+                    tint = Color.White,
+                    modifier = Modifier.size(28.dp)
+                )
             }
         }
     }
@@ -2270,7 +2287,10 @@ fun VideoOptionsMenu(
 }
 
 @Composable
-fun VideoPropertiesDialog(video: Video, onDismiss: () -> Unit) {
+fun VideoPropertiesList(
+    video: Video,
+    modifier: Modifier = Modifier
+) {
     val context = LocalContext.current
     var detailed by remember(video.id) { mutableStateOf(VideoMediaInfoInspector.getCached(video)) }
 
@@ -2303,6 +2323,56 @@ fun VideoPropertiesDialog(video: Video, onDismiss: () -> Unit) {
         else -> null
     }
 
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        PropertyItem(label = "Title", value = video.displayName)
+        PropertyItem(label = "Format", value = formatLabel)
+        PropertyItem(label = "Resolution", value = resolutionText)
+        aspectText?.let { PropertyItem(label = "Aspect Ratio", value = it) }
+        PropertyItem(label = "Duration", value = video.formattedDuration)
+        PropertyItem(label = "File Size", value = formatFileSize(video.sizeBytes))
+        detailed?.videoCodec?.let { PropertyItem(label = "Video Codec", value = it) }
+        effectiveFps?.let { fps ->
+            val formatted = VideoMediaInfoInspector.formatFrameRate(fps)
+            if (formatted.isNotEmpty()) PropertyItem(label = "Frame Rate", value = formatted)
+        }
+        effectiveBitrate?.let { br ->
+            val formatted = VideoMediaInfoInspector.formatBitrate(br)
+            if (formatted.isNotEmpty()) PropertyItem(label = "Bitrate", value = formatted)
+        }
+        val effRotation = if (video.orientation != 0) video.orientation else (detailed?.rotation ?: 0)
+        if (effRotation != 0) {
+            PropertyItem(label = "Orientation", value = "$effRotation°")
+        }
+        detailed?.let { info ->
+            if (info.audioTracks.isNotEmpty()) {
+                PropertyItem(
+                    label = if (info.audioTracks.size == 1) "Audio Track" else "Audio Tracks (${info.audioTracks.size})",
+                    value = info.audioTracks.joinToString("\n")
+                )
+            }
+            info.subtitleSummary?.let {
+                PropertyItem(label = "Subtitles", value = it)
+            }
+        }
+        watchStatus?.let { PropertyItem(label = "Playback Progress", value = it) }
+        VideoMediaInfoInspector.formatDateTime(video.dateAddedSeconds)?.let {
+            PropertyItem(label = "Date Added", value = it)
+        }
+        if (video.folderName.isNotBlank()) {
+            PropertyItem(label = "Folder", value = video.folderName)
+        }
+        val locationText = video.relativePath.ifBlank { video.folderPath }
+        if (locationText.isNotBlank()) {
+            PropertyItem(label = "Location", value = locationText)
+        }
+    }
+}
+
+@Composable
+fun VideoPropertiesDialog(video: Video, onDismiss: () -> Unit) {
     ExcavGlassDialog(onDismissRequest = onDismiss) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Text(
@@ -2315,56 +2385,14 @@ fun VideoPropertiesDialog(video: Video, onDismiss: () -> Unit) {
                 modifier = Modifier.padding(bottom = 14.dp)
             )
 
-            Column(
+            VideoPropertiesList(
+                video = video,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 460.dp)
                     .verticalScroll(rememberScrollState())
-                    .padding(vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                PropertyItem(label = "Title", value = video.displayName)
-                PropertyItem(label = "Format", value = formatLabel)
-                PropertyItem(label = "Resolution", value = resolutionText)
-                aspectText?.let { PropertyItem(label = "Aspect Ratio", value = it) }
-                PropertyItem(label = "Duration", value = video.formattedDuration)
-                PropertyItem(label = "File Size", value = formatFileSize(video.sizeBytes))
-                detailed?.videoCodec?.let { PropertyItem(label = "Video Codec", value = it) }
-                effectiveFps?.let { fps ->
-                    val formatted = VideoMediaInfoInspector.formatFrameRate(fps)
-                    if (formatted.isNotEmpty()) PropertyItem(label = "Frame Rate", value = formatted)
-                }
-                effectiveBitrate?.let { br ->
-                    val formatted = VideoMediaInfoInspector.formatBitrate(br)
-                    if (formatted.isNotEmpty()) PropertyItem(label = "Bitrate", value = formatted)
-                }
-                val effRotation = if (video.orientation != 0) video.orientation else (detailed?.rotation ?: 0)
-                if (effRotation != 0) {
-                    PropertyItem(label = "Orientation", value = "$effRotation°")
-                }
-                detailed?.let { info ->
-                    if (info.audioTracks.isNotEmpty()) {
-                        PropertyItem(
-                            label = if (info.audioTracks.size == 1) "Audio Track" else "Audio Tracks (${info.audioTracks.size})",
-                            value = info.audioTracks.joinToString("\n")
-                        )
-                    }
-                    info.subtitleSummary?.let {
-                        PropertyItem(label = "Subtitles", value = it)
-                    }
-                }
-                watchStatus?.let { PropertyItem(label = "Playback Progress", value = it) }
-                VideoMediaInfoInspector.formatDateTime(video.dateAddedSeconds)?.let {
-                    PropertyItem(label = "Date Added", value = it)
-                }
-                if (video.folderName.isNotBlank()) {
-                    PropertyItem(label = "Folder", value = video.folderName)
-                }
-                val locationText = video.relativePath.ifBlank { video.folderPath }
-                if (locationText.isNotBlank()) {
-                    PropertyItem(label = "Location", value = locationText)
-                }
-            }
+                    .padding(vertical = 4.dp)
+            )
 
             Spacer(Modifier.height(18.dp))
 
@@ -3753,6 +3781,151 @@ fun formatDurationHuman(ms: Long): String {
         hours > 0 && minutes > 0 -> "${hours}h ${minutes}m"
         hours > 0 -> "${hours}h"
         else -> "${minutes}m"
+    }
+}
+
+@Composable
+fun SegmentedAnimatedPillBar(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelectIndex: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    bouncy: Boolean = true
+) {
+    val reducedMotion = rememberSystemReducedMotion()
+    val targetOffsetFraction by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = if (reducedMotion) {
+            snap()
+        } else if (bouncy) {
+            spring(
+                dampingRatio = Spring.DampingRatioLowBouncy,
+                stiffness = Spring.StiffnessMedium
+            )
+        } else {
+            spring(
+                dampingRatio = 0.75f,
+                stiffness = Spring.StiffnessMedium
+            )
+        },
+        label = "segmentedPillOffset"
+    )
+
+    Box(
+        modifier = modifier
+            .clip(ExcavShapes.Pill)
+            .background(ExcavPalette.SurfaceCard.copy(alpha = if (compact) 0.85f else 0.65f))
+            .border(1.dp, ExcavPalette.LineSubtle, ExcavShapes.Pill)
+            .padding(3.dp),
+        propagateMinConstraints = true
+    ) {
+        Layout(
+            content = {
+                // Animated Highlight Pill Background with spring glide (neutral gray surface highlight)
+                Box(
+                    modifier = Modifier
+                        .clip(ExcavShapes.Pill)
+                        .background(Color.White.copy(alpha = 0.16f))
+                        .border(0.5.dp, Color.White.copy(alpha = 0.25f), ExcavShapes.Pill)
+                )
+                // Segment items
+                options.forEachIndexed { index, label ->
+                    val isSelected = selectedIndex == index
+                    Box(
+                        modifier = Modifier
+                            .clip(ExcavShapes.Pill)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { onSelectIndex(index) }
+                            .defaultMinSize(minHeight = if (compact) 28.dp else 36.dp)
+                            .padding(
+                                horizontal = if (compact || options.size >= 4) 10.dp else 8.dp,
+                                vertical = if (compact) 5.dp else 8.dp
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        var fontSize by remember(label, options.size, compact) {
+                            val initial = when {
+                                compact -> 11.sp
+                                options.size >= 4 -> 11.sp
+                                else -> 12.sp
+                            }
+                            mutableStateOf(initial)
+                        }
+
+                        Text(
+                            text = label,
+                            color = if (isSelected) Color.White else ExcavPalette.TextMuted,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                fontSize = fontSize,
+                                letterSpacing = (-0.2).sp
+                            ),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            onTextLayout = { textLayoutResult ->
+                                if (textLayoutResult.hasVisualOverflow && fontSize.value > 8f) {
+                                    fontSize = (fontSize.value - 0.5f).sp
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        ) { measurables, constraints ->
+            val indicatorMeasurable = measurables[0]
+            val tabMeasurables = measurables.drop(1)
+            val tabCount = tabMeasurables.size.coerceAtLeast(1)
+            val fillFullWidth = constraints.hasFixedWidth ||
+                (constraints.hasBoundedWidth && constraints.minWidth == constraints.maxWidth)
+            val maxTabBudget = if (constraints.hasBoundedWidth) constraints.maxWidth / tabCount else Int.MAX_VALUE
+            val layoutWidth = if (fillFullWidth) {
+                constraints.maxWidth
+            } else {
+                val naturalMax = tabMeasurables.maxOfOrNull {
+                    it.maxIntrinsicWidth(constraints.maxHeight).coerceAtMost(maxTabBudget)
+                } ?: 0
+                val base = naturalMax.coerceAtLeast(constraints.minWidth / tabCount)
+                (base * tabCount).coerceIn(
+                    constraints.minWidth,
+                    if (constraints.hasBoundedWidth) constraints.maxWidth else Int.MAX_VALUE
+                )
+            }
+            val slotStarts = IntArray(tabCount + 1) { i -> (i * layoutWidth) / tabCount }
+
+            val tabPlaceables = tabMeasurables.mapIndexed { i, measurable ->
+                val slotWidth = slotStarts[i + 1] - slotStarts[i]
+                measurable.measure(
+                    Constraints(
+                        minWidth = slotWidth,
+                        maxWidth = slotWidth,
+                        minHeight = 0,
+                        maxHeight = constraints.maxHeight
+                    )
+                )
+            }
+            val maxHeight = tabPlaceables.maxOfOrNull { it.height } ?: 0
+
+            val avgTabWidth = layoutWidth.toFloat() / tabCount
+            val indicatorStart = (targetOffsetFraction * avgTabWidth).roundToInt()
+            val indicatorEnd = ((targetOffsetFraction + 1f) * avgTabWidth).roundToInt()
+            val indicatorWidth = (indicatorEnd - indicatorStart).coerceAtLeast(1)
+
+            val indicatorPlaceable = indicatorMeasurable.measure(
+                Constraints.fixed(indicatorWidth, maxHeight)
+            )
+
+            layout(layoutWidth, maxHeight) {
+                indicatorPlaceable.placeRelative(indicatorStart, 0)
+                tabPlaceables.forEachIndexed { i, placeable ->
+                    placeable.placeRelative(slotStarts[i], 0)
+                }
+            }
+        }
     }
 }
 

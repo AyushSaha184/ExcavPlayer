@@ -20,6 +20,7 @@ import com.excavplayer.domain.model.Video
 import com.excavplayer.domain.repository.VideoRepository
 import com.excavplayer.media.discovery.MediaSyncManager
 import com.excavplayer.media.thumbnail.ThumbnailLoader
+import com.excavplayer.subtitles.formatDisplayTitle
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
@@ -202,12 +203,13 @@ class VideoRepositoryImpl @Inject constructor(
 
             // 5. Update database and thumbnail cache
             if (storageRenamed || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                val cleanedTitle = formatDisplayTitle(targetName)
                 thumbnailLoader.evictThumbnail(video.uri)
                 if (newUriString != video.uri) {
                     thumbnailLoader.evictThumbnail(newUriString)
-                    videoDao.renameVideoWithUri(videoId, targetName, newUriString)
+                    videoDao.renameVideoWithUri(videoId, targetName, cleanedTitle, newUriString)
                 } else {
-                    videoDao.renameVideo(videoId, targetName)
+                    videoDao.renameVideo(videoId, targetName, cleanedTitle)
                 }
                 logger.i(TAG, "Successfully renamed video $videoId to $targetName in database")
                 ExcavResult.Success(Unit)

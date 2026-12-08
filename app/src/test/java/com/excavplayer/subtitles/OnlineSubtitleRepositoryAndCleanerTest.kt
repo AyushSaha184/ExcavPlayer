@@ -37,6 +37,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.IOException
+import java.net.UnknownHostException
 
 private class TestLogger : AppLogger {
     override fun d(tag: String, message: String) {}
@@ -76,6 +77,20 @@ class OnlineSubtitleRepositoryAndCleanerTest {
     @After
     fun teardown() {
         db.close()
+    }
+
+    private fun createRepository(
+        providers: Set<SubtitleProvider>,
+        isOnline: () -> Boolean = { true }
+    ): OnlineSubtitleRepository = OnlineSubtitleRepository(
+        context = context,
+        providers = providers,
+        cacheDao = db.onlineSubtitleCacheDao(),
+        subtitlePreferenceDao = db.subtitlePreferenceDao(),
+        dispatchers = TestDispatchers(),
+        logger = TestLogger()
+    ).apply {
+        isOnlineCheck = isOnline
     }
 
     @Test
@@ -209,14 +224,7 @@ class OnlineSubtitleRepositoryAndCleanerTest {
             }
         }
 
-        val repo = OnlineSubtitleRepository(
-            context = context,
-            providers = setOf(provider),
-            cacheDao = db.onlineSubtitleCacheDao(),
-            subtitlePreferenceDao = db.subtitlePreferenceDao(),
-            dispatchers = TestDispatchers(),
-            logger = TestLogger()
-        )
+        val repo = createRepository(setOf(provider))
 
         db.videoDao().insertVideo(
             VideoEntity(
@@ -284,14 +292,7 @@ class OnlineSubtitleRepositoryAndCleanerTest {
                 throw IOException("timeout")
             }
         }
-        val repo = OnlineSubtitleRepository(
-            context = context,
-            providers = setOf(failingProvider),
-            cacheDao = db.onlineSubtitleCacheDao(),
-            subtitlePreferenceDao = db.subtitlePreferenceDao(),
-            dispatchers = TestDispatchers(),
-            logger = TestLogger()
-        )
+        val repo = createRepository(setOf(failingProvider))
 
         val outcome = repo.searchEnglishSubtitles("vid_net", "Test")
         assertTrue(outcome is SubtitleSearchOutcome.NetworkError)
@@ -472,14 +473,7 @@ class OnlineSubtitleRepositoryAndCleanerTest {
                 )
             }
         }
-        val repo = OnlineSubtitleRepository(
-            context = context,
-            providers = setOf(fastProvider, slowProvider),
-            cacheDao = db.onlineSubtitleCacheDao(),
-            subtitlePreferenceDao = db.subtitlePreferenceDao(),
-            dispatchers = TestDispatchers(),
-            logger = TestLogger()
-        )
+        val repo = createRepository(setOf(fastProvider, slowProvider))
 
         val events = repo.streamEnglishSubtitles(videoId = null, query = "Show S01E01").toList()
         val partials = events.filterIsInstance<OnlineSubtitleStreamEvent.Partial>()
@@ -491,5 +485,92 @@ class OnlineSubtitleRepositoryAndCleanerTest {
         assertEquals(2, resultItems.size)
         assertEquals(2, resultItems.map { it.id }.toSet().size)
         assertEquals(listOf("A Release", "B Release"), resultItems.map { it.title })
+    }
+
+    @Test
+    fun `offline search emits NetworkError without caching and succeeds after internet returns`() = runBlocking {
+        var online = false
+        var calls = 0
+        val provider = object : SubtitleProvider {
+            override val source = SubtitleSource.OPENSUBTITLES
+            override suspend fun search(query: String, languageCode: String): List<OnlineSubtitleResult> {
+                calls++
+                return listOf(
+                    OnlineSubtitleResult(
+                        id = "sub_1",
+                        provider = "OpenSubtitles",
+                        title = "Inception 2010",
+                        fileName = "inception.srt",
+                        downloadUrl = "https://example.com/inception.srt"
+                    )
+                )
+            }
+        }
+        val repo = createRepository(setOf(provider), isOnline = { online })
+
+        // Offline: must immediately report NetworkError, skip providers, and not poison cache
+        val offlineEvents = repo.streamEnglishSubtitles(videoId = "vid_offline", query = "Inception 2010").toList()
+        val offlineCompleted = offlineEvents.last() as OnlineSubtitleStreamEvent.Completed
+        assertTrue(offlineCompleted.outcome is SubtitleSearchOutcome.NetworkError)
+        assertEquals(0, calls)
+        assertNull(db.onlineSubtitleCacheDao().getCached("vid_offline", "inception 2010"))
+
+        // Connectivity restored: retry runs provider, emits results, and populates cache
+        online = true
+        val retryEvents = repo.streamEnglishSubtitles(videoId = "vid_offline", query = "Inception 2010").toList()
+        val retryCompleted = retryEvents.last() as OnlineSubtitleStreamEvent.Completed
+        val results = (retryCompleted.outcome as SubtitleSearchOutcome.Results).items
+        assertEquals(1, calls)
+        assertEquals(1, results.size)
+        assertEquals("Inception 2010", results[0].title)
+        assertEquals(1, repo.getCachedResults("vid_offline", "Inception 2010")?.size)
+    }
+
+    @Test
+    fun `mixed empty and IOException providers emit NetworkError without poisoning cache`() = runBlocking {
+        val failingProvider = object : SubtitleProvider {
+            override val source = SubtitleSource.OPENSUBTITLES
+            override suspend fun search(query: String, languageCode: String): List<OnlineSubtitleResult> {
+                throw UnknownHostException("Unable to resolve host")
+            }
+        }
+        val oppositeTypeProvider = object : SubtitleProvider {
+            override val source = SubtitleSource.YIFY
+            override suspend fun search(query: String, languageCode: String): List<OnlineSubtitleResult> {
+                return emptyList()
+            }
+        }
+        val repo = createRepository(setOf(failingProvider, oppositeTypeProvider))
+
+        val events = repo.streamEnglishSubtitles(videoId = "vid_mixed", query = "Dark S01E01").toList()
+        val completed = events.last() as OnlineSubtitleStreamEvent.Completed
+        assertTrue(completed.outcome is SubtitleSearchOutcome.NetworkError)
+        assertNull(db.onlineSubtitleCacheDao().getCached("vid_mixed", "dark s01e01"))
+    }
+
+    @Test
+    fun `OpenSubtitlesV3Provider throws IOException when network lookup fails`() = runBlocking {
+        val provider = OpenSubtitlesV3Provider(db.imdbTitleCacheDao()).apply {
+            imdbLookupOverrideForTest = { throw IOException("DNS failure") }
+        }
+        var caught: IOException? = null
+        try {
+            provider.resolveImdbIdsWithCache("Breaking Bad", isEpisodeQuery = true)
+        } catch (e: IOException) {
+            caught = e
+        }
+        assertTrue(caught != null)
+    }
+
+    @Test
+    fun `formatDisplayTitle keeps movie year and series season episode cleanly`() {
+        assertEquals(
+            "Oppenheimer 2023",
+            formatDisplayTitle("Oppenheimer.2023.2160p.WEB-DL.DDP5.1.H265.mkv")
+        )
+        assertEquals(
+            "Frieren S01E12",
+            formatDisplayTitle("[SubGroup] Frieren - S01E12 [1080p].mkv")
+        )
     }
 }

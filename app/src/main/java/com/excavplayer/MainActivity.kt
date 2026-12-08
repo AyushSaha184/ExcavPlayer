@@ -294,7 +294,8 @@ class MainActivity : ComponentActivity() {
                         folderPath = com.excavplayer.domain.derivation.LibraryDerivation.TRANSIENT_EXTERNAL_FOLDER,
                         relativePath = "",
                         sourceType = com.excavplayer.domain.model.MediaSourceType.LOCAL_DOCUMENT,
-                        availability = com.excavplayer.domain.model.MediaAvailability.AVAILABLE
+                        availability = com.excavplayer.domain.model.MediaAvailability.AVAILABLE,
+                        cleanedTitle = com.excavplayer.subtitles.formatDisplayTitle(name)
                     )
                     viewModel.play(video)
                     viewModel.setPlayerOpen(true)

@@ -42,7 +42,6 @@ import com.excavplayer.ui.components.GlassmorphicBackButton
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.*
@@ -166,7 +165,15 @@ fun HomeScreen(
     // The floating dock in ExcavApp cannot observe the group detail list, so
     // report its scroll state and clear it again once the detail page closes.
     LaunchedEffect(selectedGroup) {
+        selectedVideoIds = emptySet()
+        isOverflowMenuOpen = false
         if (selectedGroup == null) onGroupScrollChanged(false)
+    }
+
+    LaunchedEffect(isSelectionMode) {
+        if (!isSelectionMode) {
+            isOverflowMenuOpen = false
+        }
     }
 
     val reducedMotion = rememberSystemReducedMotion()
@@ -194,6 +201,13 @@ fun HomeScreen(
             LaunchedEffect(groupVideos) {
                 if (groupVideos.isNotEmpty()) {
                     thumbnailLoader.preloadThumbnails(groupVideos.take(16).map { it.uri })
+                }
+                if (selectedVideoIds.isNotEmpty()) {
+                    val validIds = groupVideos.mapTo(HashSet()) { it.id }
+                    val pruned = selectedVideoIds.intersect(validIds)
+                    if (pruned != selectedVideoIds) {
+                        selectedVideoIds = pruned
+                    }
                 }
             }
             val groupListState = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -287,7 +301,13 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         GlassmorphicBackButton(
-                            onClick = { selectedGroup = null },
+                            onClick = {
+                                if (isSelectionMode) {
+                                    selectedVideoIds = emptySet()
+                                } else {
+                                    selectedGroup = null
+                                }
+                            },
                             size = 38.dp
                         )
 
@@ -314,51 +334,49 @@ fun HomeScreen(
 
                         if (isSelectionMode) {
                             val selVideos = groupVideos.filter { it.id in selectedVideoIds }
-                            Box {
-                                IconButton(onClick = { isOverflowMenuOpen = true }) {
-                                    Icon(
-                                        imageVector = Icons.Default.MoreVert,
-                                        contentDescription = "Menu",
-                                        tint = ExcavPalette.Text
-                                    )
-                                }
-                                BatchVideoOptionsMenu(
-                                    expanded = isOverflowMenuOpen,
-                                    selectedVideos = selVideos,
-                                    onDismiss = { isOverflowMenuOpen = false },
-                                    onPlaySelected = {
-                                        if (selVideos.isNotEmpty()) {
-                                            onPlay(selVideos.first(), selVideos)
+                            Spacer(Modifier.width(8.dp))
+                            GlassmorphicHeaderActions(
+                                isSelectionMode = true,
+                                onMoreClick = { isOverflowMenuOpen = true },
+                                dropdownMenu = {
+                                    BatchVideoOptionsMenu(
+                                        expanded = isOverflowMenuOpen,
+                                        selectedVideos = selVideos,
+                                        onDismiss = { isOverflowMenuOpen = false },
+                                        onPlaySelected = {
+                                            if (selVideos.isNotEmpty()) {
+                                                onPlay(selVideos.first(), selVideos)
+                                                selectedVideoIds = emptySet()
+                                            }
+                                        },
+                                        onShare = {
+                                            val uris = ArrayList<Uri>()
+                                            selVideos.forEach { uris.add(Uri.parse(it.uri)) }
+                                            val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                                                type = "video/*"
+                                                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(Intent.createChooser(intent, "Share Videos"))
+                                            selectedVideoIds = emptySet()
+                                        },
+                                        onRename = if (selVideos.size == 1) {
+                                            { renameVideoTarget = selVideos.first() }
+                                        } else null,
+                                        onProperties = {
+                                            if (selVideos.size == 1) {
+                                                propertiesVideo = selVideos.first()
+                                            } else {
+                                                propertiesMultiVideos = selVideos
+                                            }
+                                        },
+                                        onDelete = {
+                                            onDeleteVideos(selVideos)
                                             selectedVideoIds = emptySet()
                                         }
-                                    },
-                                    onShare = {
-                                        val uris = ArrayList<Uri>()
-                                        selVideos.forEach { uris.add(Uri.parse(it.uri)) }
-                                        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                                            type = "video/*"
-                                            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        }
-                                        context.startActivity(Intent.createChooser(intent, "Share Videos"))
-                                        selectedVideoIds = emptySet()
-                                    },
-                                    onRename = if (selVideos.size == 1) {
-                                        { renameVideoTarget = selVideos.first() }
-                                    } else null,
-                                    onProperties = {
-                                        if (selVideos.size == 1) {
-                                            propertiesVideo = selVideos.first()
-                                        } else {
-                                            propertiesMultiVideos = selVideos
-                                        }
-                                    },
-                                    onDelete = {
-                                        onDeleteVideos(selVideos)
-                                        selectedVideoIds = emptySet()
-                                    }
-                                )
-                            }
+                                    )
+                                }
+                            )
                         } else if (groupVideos.isNotEmpty()) {
                             Spacer(Modifier.width(8.dp))
                             VideoSortButton(
@@ -484,32 +502,15 @@ fun HomeScreen(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     items(continueWatching, key = { "cw_${it.id}" }, contentType = { "continue_watching_card" }) { video ->
-                                        val isVideoSelected = video.id in selectedVideoIds
                                         ContinueWatchingRowCard(
                                             video = video,
-                                            isSelected = isVideoSelected,
-                                            isSelectionMode = isSelectionMode,
-                                            onClick = {
-                                                if (isSelectionMode) {
-                                                    selectedVideoIds = if (isVideoSelected) {
-                                                        selectedVideoIds - video.id
-                                                    } else {
-                                                        selectedVideoIds + video.id
-                                                    }
-                                                } else {
-                                                    onPlay(video, null)
-                                                }
-                                            },
-                                            onLongClick = {
-                                                selectedVideoIds = if (isVideoSelected) {
-                                                    selectedVideoIds - video.id
-                                                } else {
-                                                    selectedVideoIds + video.id
-                                                }
-                                            },
-                                            onMoreClick = if (!isSelectionMode) { { selectedVideoForMenu = video } } else null,
+                                            isSelected = false,
+                                            isSelectionMode = false,
+                                            onClick = { onPlay(video, null) },
+                                            onLongClick = null,
+                                            onMoreClick = { selectedVideoForMenu = video },
                                             dropdownMenu = {
-                                                if (!isSelectionMode && selectedVideoForMenu?.id == video.id) {
+                                                if (selectedVideoForMenu?.id == video.id) {
                                                     VideoOptionsMenu(
                                                         expanded = true,
                                                         video = video,
@@ -545,7 +546,7 @@ fun HomeScreen(
                             GroupCard(
                                 groupName = group.name,
                                 videos = group.videos,
-                                isSelectionMode = isSelectionMode,
+                                isSelectionMode = false,
                                 onClick = { 
                                     selectedGroup = group 
                                 },
@@ -568,51 +569,8 @@ fun HomeScreen(
                         onRefresh?.invoke()
                     },
                     isScrolled = isHomeScrolled,
-                    isSelectionMode = isSelectionMode,
-                    selectedCount = selectedVideoIds.size,
-                    onMoreClick = { isOverflowMenuOpen = true },
-                    dropdownMenu = {
-                        if (isSelectionMode) {
-                            val allVideos = videos.ifEmpty { continueWatching + groups.flatMap { it.videos } }
-                            val selVideos = allVideos.filter { it.id in selectedVideoIds }.distinctBy { it.id }
-                            BatchVideoOptionsMenu(
-                                expanded = isOverflowMenuOpen,
-                                selectedVideos = selVideos,
-                                onDismiss = { isOverflowMenuOpen = false },
-                                onPlaySelected = {
-                                    if (selVideos.isNotEmpty()) {
-                                        onPlay(selVideos.first(), selVideos)
-                                        selectedVideoIds = emptySet()
-                                    }
-                                },
-                                onShare = {
-                                    val uris = ArrayList<Uri>()
-                                    selVideos.forEach { uris.add(Uri.parse(it.uri)) }
-                                    val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                                        type = "video/*"
-                                        putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                    context.startActivity(Intent.createChooser(intent, "Share Videos"))
-                                    selectedVideoIds = emptySet()
-                                },
-                                onRename = if (selVideos.size == 1) {
-                                    { renameVideoTarget = selVideos.first() }
-                                } else null,
-                                onProperties = {
-                                    if (selVideos.size == 1) {
-                                        propertiesVideo = selVideos.first()
-                                    } else {
-                                        propertiesMultiVideos = selVideos
-                                    }
-                                },
-                                onDelete = {
-                                    onDeleteVideos(selVideos)
-                                    selectedVideoIds = emptySet()
-                                }
-                            )
-                        }
-                    },
+                    isSelectionMode = false,
+                    selectedCount = 0,
                     modifier = Modifier.align(Alignment.TopCenter)
                 )
             }

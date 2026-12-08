@@ -20,6 +20,7 @@ import com.excavplayer.data.media.MediaStoreDataSource
 import com.excavplayer.domain.model.MediaAvailability
 import com.excavplayer.domain.model.MediaSourceType
 import com.excavplayer.domain.model.Video
+import com.excavplayer.subtitles.formatDisplayTitle
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -207,7 +208,8 @@ class SafDataSource @Inject constructor(
                 relativePath = "",
                 sourceType = MediaSourceType.LOCAL_DOCUMENT.name,
                 availability = MediaAvailability.AVAILABLE.name,
-                lastScannedTimestamp = System.currentTimeMillis()
+                lastScannedTimestamp = System.currentTimeMillis(),
+                cleanedTitle = formatDisplayTitle(displayName)
             )
 
             val inserted = runCatching { videoDao.insertVideo(videoEntity) }
@@ -307,7 +309,8 @@ class SafDataSource @Inject constructor(
                                 relativePath = currentFolder,
                                 sourceType = MediaSourceType.LOCAL_TREE.name,
                                 availability = MediaAvailability.AVAILABLE.name,
-                                lastScannedTimestamp = System.currentTimeMillis()
+                                lastScannedTimestamp = System.currentTimeMillis(),
+                                cleanedTitle = formatDisplayTitle(name)
                             )
                         )
                     }

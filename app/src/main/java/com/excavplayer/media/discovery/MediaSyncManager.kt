@@ -7,6 +7,7 @@ import com.excavplayer.core.result.ExcavResult
 import com.excavplayer.data.database.dao.VideoDao
 import com.excavplayer.data.media.MediaStoreDataSource
 import com.excavplayer.domain.model.MediaAvailability
+import com.excavplayer.subtitles.formatDisplayTitle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -106,6 +107,15 @@ class MediaSyncManager @Inject constructor(
             if (staleFsIds.isNotEmpty()) {
                 logger.i(TAG, "Deleting ${staleFsIds.size} stale filesystem videos from database")
                 videoDao.deleteVideos(staleFsIds)
+            }
+
+            // 4. Backfill precalculated cleaned titles for any legacy rows migrated without one
+            val missingCleaned = videoDao.getVideosMissingCleanedTitle()
+            if (missingCleaned.isNotEmpty()) {
+                logger.d(TAG, "Backfilling cleaned titles for ${missingCleaned.size} existing videos")
+                for (row in missingCleaned) {
+                    videoDao.updateCleanedTitle(row.id, formatDisplayTitle(row.displayName))
+                }
             }
 
             _syncStatus.value = SyncStatus.Success(totalScanned = totalCount, updatedCount = discoveredIds.size + unindexedInserted)

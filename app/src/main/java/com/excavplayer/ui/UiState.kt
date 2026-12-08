@@ -727,7 +727,7 @@ class ExcavViewModel @Inject constructor(
         val current = _onlineSubtitleState.value
         if (current.videoId == video.id) return
         onlineSearchJob?.cancel()
-        val prefilled = cleanVideoTitleForSubtitles(video.displayName).formatted
+        val prefilled = video.cleanedTitle.ifBlank { cleanVideoTitleForSubtitles(video.displayName).formatted }
         _onlineSubtitleState.value = OnlineSubtitleUiState(
             videoId = video.id,
             query = prefilled
@@ -817,7 +817,7 @@ class ExcavViewModel @Inject constructor(
                                             isSearching = false,
                                             results = emptyList(),
                                             selectedResultId = null,
-                                            errorMessage = "Connection failed. Check internet and try again."
+                                            errorMessage = "No internet connection"
                                         )
                                     }
                                 }
@@ -843,7 +843,7 @@ class ExcavViewModel @Inject constructor(
                         isSearching = false,
                         results = emptyList(),
                         selectedResultId = null,
-                        errorMessage = "Unable to load subtitles right now."
+                        errorMessage = if (t is java.io.IOException) "No internet connection" else "Unable to load subtitles right now."
                     )
                 }
             } finally {

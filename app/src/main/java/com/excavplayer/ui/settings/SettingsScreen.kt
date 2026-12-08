@@ -8,10 +8,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import com.excavplayer.ui.components.GlassmorphicBackButton
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Audiotrack
@@ -44,11 +46,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.excavplayer.R
@@ -56,6 +61,7 @@ import com.excavplayer.domain.model.RepeatMode
 import com.excavplayer.ui.ExcavViewModel
 import com.excavplayer.ui.components.ProgressiveHeaderBlur
 import com.excavplayer.ui.components.ProgressiveHeaderContainer
+import com.excavplayer.ui.components.SegmentedAnimatedPillBar
 import com.excavplayer.ui.components.SleekRadioButton
 import com.excavplayer.ui.components.darkUltraThinBlur
 import com.excavplayer.ui.components.ExcavGlassDialog
@@ -142,7 +148,7 @@ fun SettingsScreen(
                 SettingsSwitchRow(
                     icon = Icons.Rounded.DisplaySettings,
                     title = "Match Display Refresh Rate",
-                    subtitle = null,
+                    subtitle = "Matches the video frame rate to the display's refresh rate for smoother playback",
                     checked = settings.matchDisplayRefreshRate,
                     onCheckedChange = { vm.setMatchDisplayRefreshRate(it) }
                 )
@@ -209,21 +215,6 @@ fun SettingsScreen(
                     onCheckedChange = { vm.setHeadsetDetection(it) }
                 )
                 SettingsDivider()
-                SettingsSwitchRow(
-                    icon = Icons.Rounded.ClosedCaption,
-                    title = "Auto Enable Subtitles",
-                    subtitle = "When subtitles are available in media",
-                    checked = settings.subtitlesEnabled,
-                    onCheckedChange = { vm.setSubtitlesEnabled(it) }
-                )
-                SettingsDivider()
-                SettingsNavRow(
-                    icon = Icons.Rounded.Language,
-                    title = "Default Subtitle Language",
-                    subtitle = settings.preferredSubtitleLanguage ?: "English",
-                    onClick = { activeDialog = SettingDialog.SUB_LANG }
-                )
-                SettingsDivider()
                 SettingsNavRow(
                     icon = Icons.Rounded.Audiotrack,
                     title = "Default Audio Track",
@@ -277,7 +268,37 @@ fun SettingsScreen(
 
             Spacer(Modifier.height(20.dp))
 
-            // Section 4: Appearance & Effects
+            // Section 4: Subtitles
+            SettingsSectionHeader(title = "Subtitles")
+            SettingsCardContainer {
+                SubtitleCustomizationSettingsBlock(
+                    subtitleTextColor = settings.subtitleTextColor,
+                    subtitleTextSize = settings.subtitleTextSize,
+                    subtitleBackgroundStyle = settings.subtitleBackgroundStyle,
+                    onSelectColor = { vm.setSubtitleTextColor(it) },
+                    onSelectSize = { vm.setSubtitleTextSize(it) },
+                    onSelectBackground = { vm.setSubtitleBackgroundStyle(it) }
+                )
+                SettingsDivider()
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.ClosedCaption,
+                    title = "Auto Enable Subtitles",
+                    subtitle = "When subtitles are available in media",
+                    checked = settings.subtitlesEnabled,
+                    onCheckedChange = { vm.setSubtitlesEnabled(it) }
+                )
+                SettingsDivider()
+                SettingsNavRow(
+                    icon = Icons.Rounded.Language,
+                    title = "Default Subtitle Language",
+                    subtitle = settings.preferredSubtitleLanguage ?: "English",
+                    onClick = { activeDialog = SettingDialog.SUB_LANG }
+                )
+            }
+
+            Spacer(Modifier.height(20.dp))
+
+            // Section 5: Appearance & Effects
             SettingsSectionHeader(title = "Appearance & Effects")
             SettingsCardContainer {
                 val glassSupported = isGlassSupported()
@@ -543,6 +564,189 @@ fun SettingsScreen(
             )
         }
         SettingDialog.NONE -> Unit
+    }
+}
+
+private val subtitleColorOptions = listOf(
+    "White" to Color.White,
+    "Yellow" to Color(0xFFFFE066),
+    "Cyan" to Color(0xFF00E5FF),
+    "Green" to Color(0xFF69F0AE),
+    "Amber" to Color(0xFFFFAB40),
+    "Pink" to Color(0xFFFF4081)
+)
+private val subtitleSizeOptions = listOf("Small", "Normal", "Large", "Extra Large")
+private val subtitleBackgroundOptions = listOf("Outline", "Background", "Both", "None")
+
+@Composable
+private fun SubtitleCustomizationSettingsBlock(
+    subtitleTextColor: String,
+    subtitleTextSize: String,
+    subtitleBackgroundStyle: String,
+    onSelectColor: (String) -> Unit,
+    onSelectSize: (String) -> Unit,
+    onSelectBackground: (String) -> Unit
+) {
+    val previewColor = subtitleColorOptions
+        .firstOrNull { it.first == subtitleTextColor }
+        ?.second ?: Color.White
+    val previewSize = when (subtitleTextSize) {
+        "Small" -> 12.sp
+        "Large" -> 18.sp
+        "Extra Large" -> 21.sp
+        else -> 15.sp
+    }
+    val hasBackground = subtitleBackgroundStyle == "Background" || subtitleBackgroundStyle == "Both"
+    val hasOutline = subtitleBackgroundStyle != "Background" && subtitleBackgroundStyle != "None"
+    val selectedSizeIndex = subtitleSizeOptions.indexOf(subtitleTextSize).coerceAtLeast(1)
+    val selectedBgIndex = subtitleBackgroundOptions.indexOf(subtitleBackgroundStyle).coerceAtLeast(0)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Live Subtitle Preview on neutral grey canvas so colors, outlines, and boxes stay legible
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "Subtitle Customization",
+                color = ExcavPalette.Text,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp
+                )
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 84.dp)
+                    .clip(ExcavShapes.CardInner)
+                    .background(Color(0xFF48484A))
+                    .border(BorderStroke(1.dp, ExcavPalette.Line), ExcavShapes.CardInner)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                val previewStyle = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = previewSize,
+                    lineHeight = (previewSize.value * 1.3f).sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center
+                )
+                Box(
+                    modifier = if (hasBackground) {
+                        Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color.Black)
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    } else {
+                        Modifier
+                    },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (hasOutline) {
+                        Text(
+                            text = "ExcavPlayer Subtitle Preview",
+                            style = previewStyle.copy(
+                                color = Color.Black,
+                                drawStyle = Stroke(width = 4f, join = StrokeJoin.Round)
+                            ),
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                    Text(
+                        text = "ExcavPlayer Subtitle Preview",
+                        style = previewStyle.copy(color = previewColor),
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
+
+        // Subtitle Color
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Subtitle Color",
+                    color = ExcavPalette.Text,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp
+                    )
+                )
+                Text(
+                    text = subtitleTextColor,
+                    color = ExcavPalette.TextMuted,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                subtitleColorOptions.forEach { (name, swatchColor) ->
+                    val isSelected = subtitleTextColor == name
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(swatchColor)
+                            .border(
+                                width = if (isSelected) 2.dp else 1.dp,
+                                color = if (isSelected) Color.White else Color.Black.copy(alpha = 0.35f),
+                                shape = CircleShape
+                            )
+                            .clickable(role = Role.RadioButton) { onSelectColor(name) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "$name selected",
+                                tint = Color.Black,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Subtitle Size & Border/Background pill bars
+        val segmentedConfigs = listOf(
+            Triple("Subtitle Size", subtitleSizeOptions, selectedSizeIndex to onSelectSize),
+            Triple("Border & Background", subtitleBackgroundOptions, selectedBgIndex to onSelectBackground)
+        )
+        segmentedConfigs.forEach { (label, options, selectionPair) ->
+            val (selectedIdx, onSelect) = selectionPair
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = label,
+                    color = ExcavPalette.Text,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp
+                    )
+                )
+                SegmentedAnimatedPillBar(
+                    options = options,
+                    selectedIndex = selectedIdx,
+                    onSelectIndex = { index -> onSelect(options[index]) },
+                    compact = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.25f), ExcavShapes.Pill)
+                )
+            }
+        }
     }
 }
 

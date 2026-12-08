@@ -72,5 +72,8 @@ data class VideoEntity(
     val availability: String = "AVAILABLE",
 
     @ColumnInfo(name = "last_scanned_timestamp")
-    val lastScannedTimestamp: Long = System.currentTimeMillis()
+    val lastScannedTimestamp: Long = System.currentTimeMillis(),
+
+    @ColumnInfo(name = "cleaned_title")
+    val cleanedTitle: String = ""
 )

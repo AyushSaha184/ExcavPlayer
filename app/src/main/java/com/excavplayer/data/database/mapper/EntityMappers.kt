@@ -13,8 +13,10 @@ import com.excavplayer.domain.model.PlaybackState
 import com.excavplayer.domain.model.PlaybackStatus
 import com.excavplayer.domain.model.RepeatMode
 import com.excavplayer.domain.model.Video
+import com.excavplayer.subtitles.formatDisplayTitle
 
 fun VideoWithMetadataTuple.toDomain(): Video {
+    val cachedCleanedTitle = video.cleanedTitle.ifBlank { formatDisplayTitle(video.displayName) }
     return Video(
         id = video.id,
         uri = video.uri,
@@ -35,11 +37,13 @@ fun VideoWithMetadataTuple.toDomain(): Video {
         sourceType = runCatching { MediaSourceType.valueOf(video.sourceType) }.getOrDefault(MediaSourceType.LOCAL_MEDIASTORE),
         availability = runCatching { MediaAvailability.valueOf(video.availability) }.getOrDefault(MediaAvailability.AVAILABLE),
         resumePositionMs = resumePositionMs,
-        isCompleted = isCompleted
+        isCompleted = isCompleted,
+        cleanedTitle = cachedCleanedTitle
     )
 }
 
 fun VideoEntity.toDomain(resumePositionMs: Long? = null, isCompleted: Boolean = false): Video {
+    val cachedCleanedTitle = cleanedTitle.ifBlank { formatDisplayTitle(displayName) }
     return Video(
         id = id,
         uri = uri,
@@ -60,11 +64,13 @@ fun VideoEntity.toDomain(resumePositionMs: Long? = null, isCompleted: Boolean = 
         sourceType = runCatching { MediaSourceType.valueOf(sourceType) }.getOrDefault(MediaSourceType.LOCAL_MEDIASTORE),
         availability = runCatching { MediaAvailability.valueOf(availability) }.getOrDefault(MediaAvailability.AVAILABLE),
         resumePositionMs = resumePositionMs,
-        isCompleted = isCompleted
+        isCompleted = isCompleted,
+        cleanedTitle = cachedCleanedTitle
     )
 }
 
 fun Video.toEntity(): VideoEntity {
+    val cachedCleanedTitle = cleanedTitle.ifBlank { formatDisplayTitle(displayName) }
     return VideoEntity(
         id = id,
         uri = uri,
@@ -84,7 +90,8 @@ fun Video.toEntity(): VideoEntity {
         relativePath = relativePath,
         sourceType = sourceType.name,
         availability = availability.name,
-        lastScannedTimestamp = System.currentTimeMillis()
+        lastScannedTimestamp = System.currentTimeMillis(),
+        cleanedTitle = cachedCleanedTitle
     )
 }
 

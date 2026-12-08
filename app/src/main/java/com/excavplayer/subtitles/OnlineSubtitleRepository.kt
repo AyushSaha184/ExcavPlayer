@@ -1,7 +1,10 @@
 package com.excavplayer.subtitles
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import androidx.annotation.VisibleForTesting
 import com.excavplayer.core.coroutine.DispatcherProvider
 import com.excavplayer.core.logging.AppLogger
 import com.excavplayer.data.database.dao.OnlineSubtitleCacheDao
@@ -43,7 +46,21 @@ class OnlineSubtitleRepository @Inject constructor(
         private const val PROVIDER_TIMEOUT_MS = 15_000L
         private const val CACHE_PREFIX = "v2:"
         private val CacheJson = Json { ignoreUnknownKeys = true }
+
+        private fun checkNetworkAvailable(context: Context): Boolean {
+            return runCatching {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                    ?: return true
+                val network = cm.activeNetwork ?: return false
+                val caps = cm.getNetworkCapabilities(network) ?: return false
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            }.getOrDefault(true)
+        }
     }
+
+    @VisibleForTesting
+    internal var isOnlineCheck: () -> Boolean = { checkNetworkAvailable(context) }
 
     suspend fun getCachedResults(videoId: String, query: String): List<OnlineSubtitleResult>? =
         withContext(dispatchers.io) {
@@ -81,6 +98,12 @@ class OnlineSubtitleRepository @Inject constructor(
         val cleanQuery = query.trim()
         if (cleanQuery.isBlank()) {
             send(OnlineSubtitleStreamEvent.Completed(SubtitleSearchOutcome.NoResults))
+            return@channelFlow
+        }
+
+        if (!isOnlineCheck()) {
+            logger.w(TAG, "Offline detected before subtitle search for query='$cleanQuery'")
+            send(OnlineSubtitleStreamEvent.Completed(SubtitleSearchOutcome.NetworkError(IOException("No internet connection"))))
             return@channelFlow
         }
 
@@ -180,14 +203,26 @@ class OnlineSubtitleRepository @Inject constructor(
             return@channelFlow
         }
 
-        if (failures.isNotEmpty() && failures.size == providers.size) {
-            val ioFailure = failures.firstOrNull { it.second is IOException }?.second
-            val errOutcome = if (ioFailure != null) {
-                SubtitleSearchOutcome.NetworkError(ioFailure)
+        val ioFailure = failures.firstOrNull { it.second is IOException }?.second
+        val unreachableFailure = failures.firstOrNull {
+            it.second is java.net.UnknownHostException ||
+                it.second is java.net.ConnectException ||
+                it.second is java.net.NoRouteToHostException
+        }?.second
+
+        if (!isOnlineCheck() || unreachableFailure != null || (failures.isNotEmpty() && failures.size == providers.size)) {
+            val errOutcome = if (!isOnlineCheck() || unreachableFailure != null || ioFailure != null) {
+                SubtitleSearchOutcome.NetworkError(unreachableFailure ?: ioFailure ?: IOException("No internet connection"))
             } else {
                 SubtitleSearchOutcome.ParseError(failures.map { "${it.first.displayName}: ${it.second.message}" })
             }
             send(OnlineSubtitleStreamEvent.Completed(errOutcome))
+            return@channelFlow
+        }
+
+        if (ioFailure != null) {
+            // Transient failure on a subset of providers: do not poison cache with an empty result set.
+            send(OnlineSubtitleStreamEvent.Completed(SubtitleSearchOutcome.NoResults))
             return@channelFlow
         }
 
