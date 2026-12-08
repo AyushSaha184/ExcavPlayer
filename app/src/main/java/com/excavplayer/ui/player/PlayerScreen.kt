@@ -149,7 +149,8 @@ private fun rubberClamp(raw: Float, limit: Float): Float {
 @Composable
 private fun Modifier.playerGlass(
     shape: androidx.compose.foundation.shape.CornerBasedShape = CircleShape,
-    fallbackBg: Color = ExcavPalette.SurfaceCard
+    fallbackBg: Color = ExcavPalette.SurfaceCard,
+    glassAlpha: Float = 0.85f
 ): Modifier {
     val removeDynamicBlur = LocalRemoveDynamicBlur.current
     return if (removeDynamicBlur) {
@@ -161,7 +162,7 @@ private fun Modifier.playerGlass(
         this
             .darkUltraThinBlur(
                 shape = shape,
-                backgroundColor = fallbackBg.copy(alpha = 0.85f),
+                backgroundColor = fallbackBg.copy(alpha = glassAlpha),
                 strokeColor = Color.White.copy(alpha = 0.18f),
                 strokeWidth = 0.5.dp
             )
@@ -2014,7 +2015,8 @@ private fun SheetContainer(
                     .clip(RoundedCornerShape(22.dp))
                     .playerGlass(
                         shape = RoundedCornerShape(22.dp),
-                        fallbackBg = Color(0xF21C1C1E)
+                        fallbackBg = Color(0xFA1C1C1E),
+                        glassAlpha = 0.96f
                     )
             ) {
                 AnimatedContent(

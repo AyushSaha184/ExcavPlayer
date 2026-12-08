@@ -133,11 +133,6 @@ fun FoldersScreen(
     }
 
     val thumbnailLoader = rememberThumbnailLoader()
-    LaunchedEffect(folderVideos) {
-        if (folderVideos.isNotEmpty()) {
-            thumbnailLoader.preloadThumbnails(folderVideos.take(16).map { it.uri })
-        }
-    }
 
     // Clear selection when navigating into/out of folder
     LaunchedEffect(selectedFolder) {
@@ -250,6 +245,15 @@ fun FoldersScreen(
                     FolderTreeManager.getDirectVideos(tree, null).sortedByOption(sortOption)
                 }
                 val rootPreviews = remember(tree) { FolderTreeManager.getSubfolderPreviews(tree, null) }
+                val rootPreloadUris = remember(rootSubfolders, rootDirectVideos, rootPreviews) {
+                    (rootSubfolders.flatMap { rootPreviews[it.path].orEmpty() } + rootDirectVideos)
+                        .map { it.uri }
+                        .distinct()
+                        .take(16)
+                }
+                LaunchedEffect(rootPreloadUris) {
+                    if (rootPreloadUris.isNotEmpty()) thumbnailLoader.preloadThumbnails(rootPreloadUris)
+                }
 
                 LazyVerticalGrid(
                     state = gridState,
@@ -374,6 +378,15 @@ fun FoldersScreen(
                     FolderTreeManager.getDirectVideos(tree, currentNorm).sortedByOption(sortOption)
                 }
                 val previews = remember(tree, currentNorm) { FolderTreeManager.getSubfolderPreviews(tree, currentNorm) }
+                val folderPreloadUris = remember(directSubfolders, directVideos, previews) {
+                    (directSubfolders.flatMap { previews[it.path].orEmpty() } + directVideos)
+                        .map { it.uri }
+                        .distinct()
+                        .take(16)
+                }
+                LaunchedEffect(folderPreloadUris) {
+                    if (folderPreloadUris.isNotEmpty()) thumbnailLoader.preloadThumbnails(folderPreloadUris)
+                }
 
                 LazyVerticalGrid(
                     state = folderContentGridState,

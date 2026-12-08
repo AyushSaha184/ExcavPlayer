@@ -124,9 +124,14 @@ fun HomeScreen(
     }
 
     val thumbnailLoader = rememberThumbnailLoader()
-    LaunchedEffect(videos) {
-        if (videos.isNotEmpty()) {
-            thumbnailLoader.preloadThumbnails(videos.take(16).map { it.uri })
+    val homePreloadUris = remember(continueWatching, groups) {
+        (continueWatching.map { it.uri } + groups.mapNotNull { it.videos.firstOrNull()?.uri })
+            .distinct()
+            .take(16)
+    }
+    LaunchedEffect(homePreloadUris) {
+        if (homePreloadUris.isNotEmpty()) {
+            thumbnailLoader.preloadThumbnails(homePreloadUris)
         }
     }
 
